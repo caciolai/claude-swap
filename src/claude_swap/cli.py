@@ -1187,10 +1187,16 @@ Defaults live in settings.json in the backup root; flags override them.
                 if settings.weekly_threshold is not None
                 else ""
             )
+            reserve = (
+                f", weekly reserve {pct_label(settings.weekly_reserve_threshold)}%"
+                f" (preferred priority >= {settings.reserve_priority_floor})"
+                if settings.strategy == "priority-consume-first"
+                and settings.weekly_reserve_threshold is not None else ""
+            )
             print(
                 dimmed(
                     f"Auto-switch running: threshold {pct_label(settings.threshold)}%"
-                    f"{weekly}, every {settings.interval_seconds:.0f}s"
+                    f"{weekly}{reserve}, every {settings.interval_seconds:.0f}s"
                     f"{' (dry-run)' if args.dry_run else ''} — Ctrl-C to stop"
                 )
             )

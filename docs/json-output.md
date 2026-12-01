@@ -49,3 +49,9 @@ The two projections stay `--json`-only, since a linear projection is too rough t
 ## `cswap auto --json`
 
 `cswap auto --json` emits an event stream instead: one JSON object per line (`{"schemaVersion":1,"event":"switch","ts":…, …}`) with kinds like `poll`, `switch`, `no-switch`, `account-quarantined`, `all-exhausted`, `error`. The contract is additive: new kinds and fields may appear, so scripts should ignore unknown ones.
+
+When priority rotation's weekly reserve is enabled, `poll` adds
+`weeklyReserveThreshold` (the early weekly line) and `reservePriorityFloor`
+(the preferred pool's minimum priority). `threshold` and `weeklyThreshold`
+continue to report the ordinary switch lines. See the
+[reserve rules](auto-switch.md#keeping-weekly-quota-in-reserve).

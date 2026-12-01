@@ -31,6 +31,40 @@ One threshold compared against the busiest window forces the same number on wind
 
 `cswap priority <num|email> <tier>` ranks an account for the `priority-consume-first` strategy: higher tiers are used first, accounts without one are tier 0 (valid tiers are 0–1000), and within a tier the account whose weekly window resets soonest goes first. It moves back to a higher tier as soon as that account is usable again (after the cooldown), and it never lands on an account at or over its switch lines — when nothing qualifies, even at the limit, it holds and keeps polling instead of relaxing them. Tiers alone change nothing; `best`, `weekly-first`, `consume-first`, and manual switching ignore them. It uses neither the hysteresis margin nor the exhausted slow cadence described above: equal tiers and reset times keep the active account, and a blocked state keeps polling at the normal interval. `cswap priority` lists every account's tier and `--unset` clears one.
 
+## Keeping weekly quota in reserve
+
+For `priority-consume-first`, `autoswitch.weeklyReserveThreshold` adds an optional
+early line for the 7-day window and any selected per-model weekly windows:
+
+```bash
+cswap config set autoswitch.weeklyReserveThreshold 80
+cswap config set autoswitch.weeklyThreshold 95
+cswap config set autoswitch.reservePriorityFloor 1
+```
+
+Accounts at 80% weekly are parked while another account in their pool remains
+below 80%. They can still be used up to the ordinary 95% weekly line when normal
+capacity in that pool runs out, including when a peer reaches its 5-hour line.
+The 5-hour line remains `autoswitch.threshold` (or its per-account override).
+Every landing must stay strictly below all ordinary lines, with fresh usage;
+disabled, quarantined and unreadable accounts remain excluded.
+
+`reservePriorityFloor` separates preferred accounts from fallback accounts. With
+the example's floor of 1, work accounts at priorities 100 and 99 use their normal
+capacity first, then their reserves, before a personal account at priority 0.
+The default floor of 0 puts all accounts in one pool, using everyone's normal
+capacity before anyone's reserve. Within the selected pool and capacity class,
+higher priority wins, then the earliest weekly reset; ties keep the active
+account. An active reserve stays put while no normal capacity in its pool is
+usable, and a parked reserve cannot reclaim a healthy normal account's work.
+This prevents alternating accounts on every cooldown without requiring extra
+state across restarts. Recovery and proactive moves respect the usual cooldown.
+
+An early line at or above an account's ordinary weekly line adds no reserve for
+that account. The setting is off by default and has no effect on other
+strategies. Clear it with `cswap config unset autoswitch.weeklyReserveThreshold`.
+Restart a long-running `cswap auto` after changing these global settings.
+
 ## Holding an account out of rotation
 
 To hold an account out of rotation yourself — a work account you don't want touched, one you're resting — run `cswap disable <num|email>`; `cswap enable <num|email>` puts it back. Disabled accounts are skipped by auto-switch, bare `cswap switch`, and the `best` / `next-available` strategies, but stay fully managed and remain a valid explicit `cswap switch <num|email>` target. They show a `(disabled)` marker in `cswap list`, in the [TUI](../README.md#interactive-dashboard-tui), and in the [menu bar](../README.md#menu-bar-macos) — both of which also let you toggle the state in place (TUI: menu → *Disable / enable account…*; menu bar: *Disable / enable account*).

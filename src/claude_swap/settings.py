@@ -77,6 +77,12 @@ class AutoSwitchSettings:
     # 5h/7d windows still have headroom. None = account-wide 5h/7d only
     # (default).
     model: str | None = None
+    # Optional early weekly line for priority-consume-first. Accounts above
+    # it remain usable up to weekly_threshold when normal capacity is scarce.
+    weekly_reserve_threshold: float | None = None
+    # Prefer hard-eligible accounts at/above this tier, including their
+    # reserves, before accounts below it. Zero puts every account in one pool.
+    reserve_priority_floor: int = 0
 
 
 @dataclass(frozen=True)
@@ -210,6 +216,14 @@ SETTING_SPECS: dict[str, SettingSpec] = {
             "autoswitch", "strategy", "strategy", "choice",
             choices=AUTOSWITCH_STRATEGIES,
             help="How auto-switch picks the target account",
+        ),
+        SettingSpec(
+            "autoswitch", "weeklyReserveThreshold", "weekly_reserve_threshold", "float", 50.0, 99.9,
+            help="Early weekly line for priority-consume-first; remaining quota is fallback reserve",
+        ),
+        SettingSpec(
+            "autoswitch", "reservePriorityFloor", "reserve_priority_floor", "int", 0, 1000,
+            help="Use accounts at/above this priority, including reserves, before lower tiers",
         ),
         SettingSpec(
             "autoswitch", "includeApiKeyAccounts", "include_api_key_accounts", "bool",

@@ -133,6 +133,28 @@ class TestLoadSettings:
 
 
 class TestSaveSettings:
+    def test_weekly_reserve_settings_roundtrip_and_unset(self, tmp_path):
+        set_setting(tmp_path, "autoswitch.weeklyReserveThreshold", "80")
+        set_setting(tmp_path, "autoswitch.reservePriorityFloor", "1")
+        loaded = load_settings(tmp_path)
+        assert loaded.weekly_reserve_threshold == 80
+        assert loaded.reserve_priority_floor == 1
+        save_settings(tmp_path, loaded)
+        assert load_settings(tmp_path) == loaded
+        unset_setting(tmp_path, "autoswitch.weeklyReserveThreshold")
+        assert load_settings(tmp_path).weekly_reserve_threshold is None
+
+    @pytest.mark.parametrize("key,value", [
+        ("weeklyReserveThreshold", "49"), ("weeklyReserveThreshold", "100"),
+        ("weeklyReserveThreshold", "NaN"), ("weeklyReserveThreshold", "bad"),
+        ("reservePriorityFloor", "-1"), ("reservePriorityFloor", "1001"),
+        ("reservePriorityFloor", "1.5"),
+    ])
+    def test_invalid_reserve_settings_write_nothing(self, tmp_path, key, value):
+        with pytest.raises(ConfigError):
+            set_setting(tmp_path, f"autoswitch.{key}", value)
+        assert not settings_path(tmp_path).exists()
+
     def test_roundtrip(self, tmp_path: Path):
         custom = AutoSwitchSettings(threshold=85.0, cooldown_seconds=60.0)
         save_settings(tmp_path, custom)

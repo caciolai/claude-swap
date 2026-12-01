@@ -7,6 +7,7 @@ import pytest
 
 from claude_swap.autoswitch import (
     NoSwitchEvent,
+    PollEvent,
     SwitchEvent,
     TickOutcome,
     _headroom_by_account,
@@ -398,4 +399,190 @@ def test_priority_strategy_uses_existing_configurable_cutoffs(tmp_path):
     assert settings.strategy == "priority-consume-first"
     assert settings.threshold == 85
     assert settings.weekly_threshold == 99.9
+
+
+def reserve_fleet(temp_home, **settings):
+    h = fleet(temp_home, **{
+        "threshold": 95, "weekly_threshold": 95,
+        "weekly_reserve_threshold": 80, "reserve_priority_floor": 1,
+        **settings,
+    })
+    h.switcher.set_account_priority("2", 99)
+    return h
+
+
+def test_early_weekly_departure_then_reserve_return_without_flapping(temp_home):
+    h = reserve_fleet(temp_home)
+    values = usage(h, weekly=(79, 40, 20, 20))
+    assert h.tick_with_usage(values) is TickOutcome.NO_ACTION
+    values["1"]["seven_day"]["pct"] = 80
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 2
+    # The higher-priority parked account cannot immediately reclaim work.
+    for _ in range(5):
+        h.clock.advance(60)
+        assert h.tick_with_usage(values) is TickOutcome.NO_ACTION
+    values["2"]["five_hour"]["pct"] = 95
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 1  # Use work reserve before personal.
+    for _ in range(5):
+        h.clock.advance(60)
+        assert h.tick_with_usage(values) is TickOutcome.NO_ACTION
+    # When the second account's 5h window recovers, rest the reserve again.
+    values["2"]["five_hour"]["pct"] = 0
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 2
+    values["1"]["seven_day"]["pct"] = 0
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 1
+
+
+def test_work_reserves_are_used_before_personal_then_stop_at_hard_lines(temp_home):
+    h = reserve_fleet(temp_home)
+    values = usage(h, weekly=(80, 85, 20, 20))
+    assert h.tick_with_usage(values) is TickOutcome.NO_ACTION
+    values["1"]["seven_day"]["pct"] = 95
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 2
+    values["2"]["seven_day"]["pct"] = 95
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 4
+    values["3"]["five_hour"]["pct"] = 95
+    values["4"]["five_hour"]["pct"] = 100
+    assert h.tick_with_usage(values) is TickOutcome.BLOCKED
+
+
+def test_one_pool_can_use_personal_before_weekly_reserves(temp_home):
+    h = reserve_fleet(temp_home, reserve_priority_floor=0)
+    values = usage(h, weekly=(80, 85, 20, 20))
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 4
+
+
+@pytest.mark.parametrize("excluded", ["disabled", "quarantined", "unknown", "five-hour", "weekly", "model", "stale"])
+def test_reserve_does_not_bypass_hard_eligibility(temp_home, excluded):
+    h = reserve_fleet(temp_home, model="Fable")
+    values = usage(h, pcts=(100, 0, 0, 0), weekly=(80, 85, 20, 20))
+    if excluded == "disabled":
+        h.switcher.set_account_disabled("2", True)
+    elif excluded == "quarantined":
+        h.engine._quarantine("2", "account-2@example.test", "invalid_grant")
+    elif excluded == "unknown":
+        values["2"] = None
+    elif excluded == "five-hour":
+        values["2"]["five_hour"]["pct"] = 95
+    elif excluded == "weekly":
+        values["2"]["seven_day"]["pct"] = 95
+    elif excluded == "model":
+        values["2"]["scoped"] = [{"name": "Fable", "pct": 95}]
+    entries = {n: _entry_for(v, h.clock.now) for n, v in values.items()}
+    if excluded == "stale":
+        entries["2"] = UsageEntry(
+            last_good=values["2"], fetched_at=h.clock.now - 600,
+            age_s=600, trust_extended=True,
+        )
+    assert h.tick_with_entries(entries) is TickOutcome.SWITCHED
+    assert h.active_number() == 4
+
+
+def test_stale_normal_account_cannot_hide_fresh_reserve_during_escape(temp_home):
+    h = reserve_fleet(temp_home)
+    h.switcher.set_account_priority("3", 98)
+    values = usage(h, pcts=(100, 0, 0, 0), weekly=(80, 40, 85, 20))
+    entries = {n: _entry_for(v, h.clock.now) for n, v in values.items()}
+    entries["2"] = UsageEntry(
+        last_good=values["2"], fetched_at=h.clock.now - 600,
+        age_s=600, trust_extended=True,
+    )
+    assert h.tick_with_entries(entries) is TickOutcome.SWITCHED
+    assert h.active_number() == 3
+
+
+def test_reserve_selection_is_recomputed_after_pre_switch_refresh(temp_home):
+    h = reserve_fleet(temp_home)
+    initial = usage(h, weekly=(80, 40, 20, 20))
+    fresh = usage(h, weekly=(80, 80, 20, 20))
+    initial_entries = {n: _entry_for(v, h.clock.now) for n, v in initial.items()}
+    fresh_entries = {n: _entry_for(v, h.clock.now) for n, v in fresh.items()}
+    with patch.object(h.engine, "_collect_scheduled_usage", return_value=(
+        initial_entries, initial, _headroom_by_account(initial, h.engine._models),
+    )), patch.object(h.switcher, "usage_entries_by_account", return_value=fresh_entries):
+        assert h.engine.tick() is TickOutcome.NO_ACTION
+    assert h.active_number() == 1
+
+
+@pytest.mark.parametrize("strategy", ["best", "weekly-first", "consume-first"])
+def test_weekly_reserve_setting_does_not_change_other_strategies(temp_home, strategy):
+    h = reserve_fleet(temp_home, strategy=strategy)
+    # Disable the other accounts: their sooner resets drive consume-first.
+    for num in ("3", "4"):
+        h.switcher.set_account_disabled(num, True)
+    values = usage(h, weekly=(80, 40, 20, 20))
+    assert h.tick_with_usage(values) is TickOutcome.NO_ACTION
+    assert h.active_number() == 1
+    event = next(e for e in h.events if isinstance(e, PollEvent))
+    assert "weeklyReserveThreshold" not in event.to_json()
+
+
+def test_reserve_poll_event_explains_soft_and_hard_lines(temp_home):
+    h = reserve_fleet(temp_home)
+    assert h.tick_with_usage(usage(h)) is TickOutcome.NO_ACTION
+    event = next(e for e in h.events if isinstance(e, PollEvent))
+    assert event.to_json()["weeklyReserveThreshold"] == 80
+    assert event.to_json()["reservePriorityFloor"] == 1
+    assert "weekly reserve at 80%" in event.human()
+    assert "switch at 95%" in event.human()
+
+
+def test_early_reserve_move_respects_cooldown_and_dry_run(temp_home):
+    h = reserve_fleet(temp_home, cooldown_seconds=300)
+    values = usage(h, weekly=(80, 40, 20, 20))
+    h.engine.dry_run = True
+    before = h.switcher.sequence_file.read_bytes()
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 1
+    assert h.switcher.sequence_file.read_bytes() == before
+    assert not h.engine.state_path.exists()
+    h.engine.dry_run = False
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 2
+    # Reserve fallback is proactive at the 95% switch line and waits out
+    # cooldown; a physical limit still bypasses cooldown as usual.
+    values["2"]["five_hour"]["pct"] = 95
+    assert h.tick_with_usage(values) is TickOutcome.NO_ACTION
+    h.clock.advance(301)
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 1
+    values["1"]["five_hour"]["pct"] = 100
+    values["2"]["five_hour"]["pct"] = 0
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 2
+
+
+def test_selected_model_weekly_window_also_keeps_reserve(temp_home):
+    h = reserve_fleet(temp_home, model="Fable")
+    values = usage(h, weekly=(30, 40, 20, 20))
+    values["1"]["scoped"] = [{"name": "Fable", "pct": 80}]
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 2
+    values["2"]["five_hour"]["pct"] = 95
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 1
+
+
+def test_reserve_policy_survives_engine_restart_without_extra_state(temp_home):
+    from claude_swap.autoswitch import AutoSwitchEngine
+
+    h = reserve_fleet(temp_home)
+    values = usage(h, weekly=(80, 40, 20, 20))
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 2
+    h.engine = AutoSwitchEngine(
+        h.switcher, h.engine.settings, h.events.append, clock=h.clock,
+    )
+    assert h.tick_with_usage(values) is TickOutcome.NO_ACTION
+    assert h.active_number() == 2
+    values["2"]["five_hour"]["pct"] = 95
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 1
 
