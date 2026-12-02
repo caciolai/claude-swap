@@ -276,6 +276,7 @@ class PollEvent(AutoSwitchEvent):
     # the engine compares, never to the numbers it logs.
     weekly_threshold: float | None = None
     weekly_reserve_threshold: float | None = None
+    five_hour_reserve_threshold: float | None = None
     reserve_priority_floor: int = 0
 
     def _fields(self) -> dict:
@@ -292,6 +293,9 @@ class PollEvent(AutoSwitchEvent):
             fields["weeklyThreshold"] = self.weekly_threshold
         if self.weekly_reserve_threshold is not None:
             fields["weeklyReserveThreshold"] = self.weekly_reserve_threshold
+        if self.five_hour_reserve_threshold is not None:
+            fields["fiveHourReserveThreshold"] = self.five_hour_reserve_threshold
+        if self.weekly_reserve_threshold is not None or self.five_hour_reserve_threshold is not None:
             fields["reservePriorityFloor"] = self.reserve_priority_floor
         return fields
 
@@ -339,6 +343,8 @@ class PollEvent(AutoSwitchEvent):
             f"; weekly reserve at {pct_label(self.weekly_reserve_threshold)}%"
             if self.weekly_reserve_threshold is not None else ""
         )
+        if self.five_hour_reserve_threshold is not None:
+            reserve += f"; 5h reserve at {pct_label(self.five_hour_reserve_threshold)}%"
         return (
             f"Account-{num} ({self.active.get('email')}): {used} "
             f"(switch at {pct_label(line)}%{reserve}){tail}"
@@ -1164,6 +1170,9 @@ class AutoSwitchEngine:
                 weekly_reserve_threshold=(
                     settings.weekly_reserve_threshold if priority_mode else None
                 ),
+                five_hour_reserve_threshold=(
+                    settings.five_hour_reserve_threshold if priority_mode else None
+                ),
                 reserve_priority_floor=settings.reserve_priority_floor,
                 fetch_errors={
                     num: entry.last_error
@@ -1384,7 +1393,7 @@ class AutoSwitchEngine:
                 # higher tier must be able to reclaim work immediately after
                 # the configured cooldown, even when it is the account we left.
                 priority_candidates = kw["oauth_candidates"]
-                if settings.weekly_reserve_threshold is not None and not (
+                if settings.reserve_enabled and not (
                     current in switchable and self._priority_ready(
                         kw["usage"].get(current), kw["headroom"].get(current),
                         settings, thresholds[current],
@@ -1503,7 +1512,7 @@ class AutoSwitchEngine:
                     reason="already-consuming-priority",
                     detail=(
                         "active account is preferred within the available normal/reserve pool"
-                        if settings.weekly_reserve_threshold is not None
+                        if settings.reserve_enabled
                         else "no usable account has higher priority or an earlier weekly reset in this tier"
                     ),
                 ))
@@ -2117,13 +2126,15 @@ class AutoSwitchEngine:
         existing strategies, even at-limit/failover never selects an account
         at its switch line. Priorities do not bypass eligibility checks.
 
-        With an early weekly reserve line, select a pool before applying that
+        With early reserve lines, select a pool before applying that
         ordering: hard-eligible preferred accounts (at/above the configured
-        floor) before fallback accounts, then accounts below the early weekly
-        line before reserves within that pool. Include the active account in
-        both decisions. A parked reserve cannot reclaim a healthy normal
-        account's work, and an active reserve holds while no normal account
-        in its pool is usable. No extra state is needed across restarts.
+        floor) before fallback accounts, then prefer accounts below the early
+        5h line, then below the early weekly lines. Each filter applies only
+        if at least one account clears it. The shorter window comes first so
+        5h rotation still works when every account is using weekly reserves.
+        Include the active account throughout: a parked reserve cannot reclaim
+        a normal account's work, and an active reserve holds when its peers
+        offer no better capacity class. No extra state is needed on restart.
         """
         def key(num: str) -> tuple[int, float]:
             reset = _seven_day_reset_ts(usage.get(num), now)
@@ -2138,22 +2149,34 @@ class AutoSwitchEngine:
             usage.get(current), headroom.get(current), settings, thresholds[current]
         ):
             eligible.add(current)
-        if settings.weekly_reserve_threshold is not None:
+        if settings.reserve_enabled:
             preferred = {
                 num for num in eligible
                 if policies.get(num, AccountPolicy()).priority >= settings.reserve_priority_floor
             }
             eligible = preferred or eligible
-            normal_settings = replace(
-                settings, weekly_threshold=settings.weekly_reserve_threshold,
-            )
-            normal = {
-                num for num in eligible
-                if self._priority_ready(
-                    usage.get(num), headroom.get(num), normal_settings, thresholds[num]
+            if settings.five_hour_reserve_threshold is not None:
+                normal = {
+                    num for num in eligible
+                    if all(
+                        pct < settings.five_hour_reserve_threshold
+                        for label, pct, _ in oauth.relevant_windows(
+                            usage[num], self._models,
+                        ) if label == "5h"
+                    )
+                }
+                eligible = normal or eligible
+            if settings.weekly_reserve_threshold is not None:
+                normal_settings = replace(
+                    settings, weekly_threshold=settings.weekly_reserve_threshold,
                 )
-            }
-            eligible = normal or eligible
+                normal = {
+                    num for num in eligible
+                    if self._priority_ready(
+                        usage.get(num), headroom.get(num), normal_settings, thresholds[num]
+                    )
+                }
+                eligible = normal or eligible
         active_key = key(current) if current in eligible else None
         ordered = [
             num for num in oauth_candidates

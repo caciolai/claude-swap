@@ -586,3 +586,93 @@ def test_reserve_policy_survives_engine_restart_without_extra_state(temp_home):
     assert h.tick_with_usage(values) is TickOutcome.SWITCHED
     assert h.active_number() == 1
 
+
+def test_five_hour_rotation_still_works_while_both_use_weekly_reserves(temp_home):
+    h = reserve_fleet(temp_home, weekly_reserve_threshold=50,
+                      five_hour_reserve_threshold=50)
+    values = usage(h, pcts=(49, 0, 0, 0), weekly=(78, 70, 20, 20))
+    assert h.tick_with_usage(values) is TickOutcome.NO_ACTION
+    values["1"]["five_hour"]["pct"] = 50
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 2
+    for _ in range(5):
+        h.clock.advance(60)
+        assert h.tick_with_usage(values) is TickOutcome.NO_ACTION
+    # Both 5h windows in reserve: priorities decide which reserve to use.
+    values["2"]["five_hour"]["pct"] = 50
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 1
+    assert h.tick_with_usage(values) is TickOutcome.NO_ACTION
+    values["1"]["five_hour"]["pct"] = 95
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 2
+    values["2"]["five_hour"]["pct"] = 95
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 4
+    values["1"]["five_hour"]["pct"] = 0
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 1
+
+
+def test_short_window_capacity_is_preferred_over_weekly_normal_capacity(temp_home):
+    h = reserve_fleet(temp_home, weekly_reserve_threshold=50,
+                      five_hour_reserve_threshold=50)
+    values = usage(h, pcts=(0, 50, 0, 0), weekly=(78, 20, 20, 20))
+    assert h.tick_with_usage(values) is TickOutcome.NO_ACTION
+    values["2"]["five_hour"]["pct"] = 49
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 2  # Both clear 5h; weekly-normal wins.
+
+
+def test_five_hour_only_reserve_keeps_weekly_and_per_account_hard_lines(temp_home):
+    h = reserve_fleet(temp_home, weekly_threshold=None,
+                      weekly_reserve_threshold=None, five_hour_reserve_threshold=50)
+    values = usage(h, pcts=(50, 0, 0, 0), weekly=(78, 78, 20, 20))
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 2
+    # A weekly value above 50 is still usable: only the 5h early line is on.
+    event = next(e for e in h.events if isinstance(e, PollEvent))
+    assert event.to_json()["fiveHourReserveThreshold"] == 50
+    assert "weeklyReserveThreshold" not in event.to_json()
+    assert "5h reserve at 50%" in event.human()
+    h.switcher.set_account_threshold("1", 80)
+    values["1"]["five_hour"]["pct"] = 0
+    values["1"]["seven_day"]["pct"] = 80
+    values["2"]["five_hour"]["pct"] = 95
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 4
+
+
+def test_five_hour_reserve_handles_an_account_without_a_five_hour_limit(temp_home):
+    h = reserve_fleet(temp_home, five_hour_reserve_threshold=50)
+    values = usage(h, pcts=(50, 0, 0, 0))
+    del values["2"]["five_hour"]
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 2
+    assert h.tick_with_usage(values) is TickOutcome.NO_ACTION
+
+
+@pytest.mark.parametrize("strategy", ["best", "weekly-first", "consume-first"])
+def test_five_hour_reserve_does_not_change_other_strategies(temp_home, strategy):
+    h = reserve_fleet(temp_home, strategy=strategy, five_hour_reserve_threshold=50)
+    for num in ("3", "4"):
+        h.switcher.set_account_disabled(num, True)
+    assert h.tick_with_usage(usage(h, pcts=(50, 0, 0, 0))) is TickOutcome.NO_ACTION
+    assert h.active_number() == 1
+    event = next(e for e in h.events if isinstance(e, PollEvent))
+    assert "fiveHourReserveThreshold" not in event.to_json()
+
+
+def test_five_hour_reserve_choice_is_rechecked_against_fresh_usage(temp_home):
+    h = reserve_fleet(temp_home, weekly_reserve_threshold=50,
+                      five_hour_reserve_threshold=50)
+    initial = usage(h, pcts=(50, 0, 0, 0), weekly=(78, 70, 20, 20))
+    fresh = usage(h, pcts=(50, 50, 0, 0), weekly=(78, 70, 20, 20))
+    initial_entries = {n: _entry_for(v, h.clock.now) for n, v in initial.items()}
+    fresh_entries = {n: _entry_for(v, h.clock.now) for n, v in fresh.items()}
+    with patch.object(h.engine, "_collect_scheduled_usage", return_value=(
+        initial_entries, initial, _headroom_by_account(initial, h.engine._models),
+    )), patch.object(h.switcher, "usage_entries_by_account", return_value=fresh_entries):
+        assert h.engine.tick() is TickOutcome.NO_ACTION
+    assert h.active_number() == 1
+

@@ -1187,12 +1187,15 @@ Defaults live in settings.json in the backup root; flags override them.
                 if settings.weekly_threshold is not None
                 else ""
             )
-            reserve = (
-                f", weekly reserve {pct_label(settings.weekly_reserve_threshold)}%"
-                f" (preferred priority >= {settings.reserve_priority_floor})"
-                if settings.strategy == "priority-consume-first"
-                and settings.weekly_reserve_threshold is not None else ""
-            )
+            reserve = ""
+            if settings.strategy == "priority-consume-first" and settings.reserve_enabled:
+                for label, line in (
+                    ("weekly", settings.weekly_reserve_threshold),
+                    ("5h", settings.five_hour_reserve_threshold),
+                ):
+                    if line is not None:
+                        reserve += f", {label} reserve {pct_label(line)}%"
+                reserve += f" (preferred priority >= {settings.reserve_priority_floor})"
             print(
                 dimmed(
                     f"Auto-switch running: threshold {pct_label(settings.threshold)}%"

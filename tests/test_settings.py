@@ -135,18 +135,26 @@ class TestLoadSettings:
 class TestSaveSettings:
     def test_weekly_reserve_settings_roundtrip_and_unset(self, tmp_path):
         set_setting(tmp_path, "autoswitch.weeklyReserveThreshold", "80")
+        set_setting(tmp_path, "autoswitch.fiveHourReserveThreshold", "50")
         set_setting(tmp_path, "autoswitch.reservePriorityFloor", "1")
         loaded = load_settings(tmp_path)
         assert loaded.weekly_reserve_threshold == 80
+        assert loaded.five_hour_reserve_threshold == 50
+        assert loaded.reserve_enabled
         assert loaded.reserve_priority_floor == 1
         save_settings(tmp_path, loaded)
         assert load_settings(tmp_path) == loaded
         unset_setting(tmp_path, "autoswitch.weeklyReserveThreshold")
         assert load_settings(tmp_path).weekly_reserve_threshold is None
+        assert load_settings(tmp_path).reserve_enabled
+        unset_setting(tmp_path, "autoswitch.fiveHourReserveThreshold")
+        assert not load_settings(tmp_path).reserve_enabled
 
     @pytest.mark.parametrize("key,value", [
         ("weeklyReserveThreshold", "49"), ("weeklyReserveThreshold", "100"),
         ("weeklyReserveThreshold", "NaN"), ("weeklyReserveThreshold", "bad"),
+        ("fiveHourReserveThreshold", "49"), ("fiveHourReserveThreshold", "100"),
+        ("fiveHourReserveThreshold", "NaN"), ("fiveHourReserveThreshold", "bad"),
         ("reservePriorityFloor", "-1"), ("reservePriorityFloor", "1001"),
         ("reservePriorityFloor", "1.5"),
     ])

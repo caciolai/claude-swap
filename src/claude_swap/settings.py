@@ -80,9 +80,17 @@ class AutoSwitchSettings:
     # Optional early weekly line for priority-consume-first. Accounts above
     # it remain usable up to weekly_threshold when normal capacity is scarce.
     weekly_reserve_threshold: float | None = None
+    five_hour_reserve_threshold: float | None = None
     # Prefer hard-eligible accounts at/above this tier, including their
     # reserves, before accounts below it. Zero puts every account in one pool.
     reserve_priority_floor: int = 0
+
+    @property
+    def reserve_enabled(self) -> bool:
+        return (
+            self.weekly_reserve_threshold is not None
+            or self.five_hour_reserve_threshold is not None
+        )
 
 
 @dataclass(frozen=True)
@@ -220,6 +228,10 @@ SETTING_SPECS: dict[str, SettingSpec] = {
         SettingSpec(
             "autoswitch", "weeklyReserveThreshold", "weekly_reserve_threshold", "float", 50.0, 99.9,
             help="Early weekly line for priority-consume-first; remaining quota is fallback reserve",
+        ),
+        SettingSpec(
+            "autoswitch", "fiveHourReserveThreshold", "five_hour_reserve_threshold", "float", 50.0, 99.9,
+            help="Early 5h line for priority-consume-first; remaining quota is fallback reserve",
         ),
         SettingSpec(
             "autoswitch", "reservePriorityFloor", "reserve_priority_floor", "int", 0, 1000,

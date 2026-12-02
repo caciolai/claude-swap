@@ -38,6 +38,7 @@ early line for the 7-day window and any selected per-model weekly windows:
 
 ```bash
 cswap config set autoswitch.weeklyReserveThreshold 80
+cswap config set autoswitch.fiveHourReserveThreshold 50
 cswap config set autoswitch.weeklyThreshold 95
 cswap config set autoswitch.reservePriorityFloor 1
 ```
@@ -45,24 +46,31 @@ cswap config set autoswitch.reservePriorityFloor 1
 Accounts at 80% weekly are parked while another account in their pool remains
 below 80%. They can still be used up to the ordinary 95% weekly line when normal
 capacity in that pool runs out, including when a peer reaches its 5-hour line.
-The 5-hour line remains `autoswitch.threshold` (or its per-account override).
+`autoswitch.fiveHourReserveThreshold` provides the same early parking for the
+5-hour window, independently of the weekly reserve setting. Its ordinary line
+remains `autoswitch.threshold` (or its per-account override).
 Every landing must stay strictly below all ordinary lines, with fresh usage;
 disabled, quarantined and unreadable accounts remain excluded.
 
 `reservePriorityFloor` separates preferred accounts from fallback accounts. With
 the example's floor of 1, work accounts at priorities 100 and 99 use their normal
 capacity first, then their reserves, before a personal account at priority 0.
-The default floor of 0 puts all accounts in one pool, using everyone's normal
-capacity before anyone's reserve. Within the selected pool and capacity class,
+The default floor of 0 puts all accounts in one pool. Within the selected pool,
+first prefer accounts below the early 5-hour line, then accounts below the early
+weekly lines. Each preference applies only if an account clears it. This means
+5-hour rotation still works when every work account is using weekly reserves;
+when both 5-hour windows reach their early line, their remaining reserves are
+used rather than abandoning usable work capacity. Within the resulting capacity class,
 higher priority wins, then the earliest weekly reset; ties keep the active
 account. An active reserve stays put while no normal capacity in its pool is
 usable, and a parked reserve cannot reclaim a healthy normal account's work.
 This prevents alternating accounts on every cooldown without requiring extra
 state across restarts. Recovery and proactive moves respect the usual cooldown.
 
-An early line at or above an account's ordinary weekly line adds no reserve for
-that account. The setting is off by default and has no effect on other
-strategies. Clear it with `cswap config unset autoswitch.weeklyReserveThreshold`.
+An early line at or above the corresponding ordinary line adds no reserve for
+that window. Both reserve settings are off by default and have no effect on other
+strategies. Clear either with `cswap config unset autoswitch.weeklyReserveThreshold`
+or `cswap config unset autoswitch.fiveHourReserveThreshold`.
 Restart a long-running `cswap auto` after changing these global settings.
 
 ## Holding an account out of rotation
