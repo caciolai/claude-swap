@@ -9,7 +9,7 @@ Set with `--strategy`, or `cswap config set autoswitch.strategy`.
 - `best` (default) stays put until the active account nears its limit, then moves to the account with the most quota left.
 - `weekly-first` switches at the same lines as `best`, with the same landing rules and hysteresis margin, but among the accounts that qualify it lands on the one whose **weekly window resets soonest** (most quota left breaks ties), so weekly quota that would otherwise expire unused gets spent first. Its at-limit and failover escapes, and the all-over-the-lines case, rank by quota left exactly as `best` does.
 - `consume-first` proactively keeps you on the account whose **weekly window resets soonest** — use-it-or-lose-it — switching to a sooner-resetting account (with room to spare) even below the threshold, so perishable weekly quota isn't wasted.
-- `priority-consume-first` follows your own ranking first (see *Account priority tiers* below), then the soonest weekly reset within a tier.
+- `priority-consume-first` uses shared consumption ladders when configured, then account priority and the soonest weekly reset. Without ladders it follows your own ranking first (see *Account priority tiers* below).
 
 ## Cooldown and hysteresis
 
@@ -47,7 +47,62 @@ The other strategies retain their documented above-the-lines escape behavior.
 
 `cswap priority <num|email> <tier>` ranks an account for the `priority-consume-first` strategy: higher tiers are used first, accounts without one are tier 0 (valid tiers are 0–1000), and within a tier the account whose weekly window resets soonest goes first. It moves back to a higher tier as soon as that account is usable again (after the cooldown), and it never lands on an account at or over its switch lines — when nothing qualifies, even at the limit, it holds and keeps polling instead of relaxing them. Tiers alone change nothing; `best`, `weekly-first`, `consume-first`, and manual switching ignore them. It uses neither the hysteresis margin nor the exhausted slow cadence described above: equal tiers and reset times keep the active account, and a blocked state keeps polling at the normal interval. `cswap priority` lists every account's tier and `--unset` clears one.
 
+## Shared consumption ladders
+
+Configure the same percentage boundaries for every account, independently for
+the 5-hour and weekly windows:
+
+```bash
+cswap config set autoswitch.fiveHourLadder 20,40,60,80
+cswap config set autoswitch.weeklyLadder 20,40,60,80
+```
+
+These settings apply to `priority-consume-first`. They define five zero-based
+rungs: below 20%, 20–40%, 40–60%, 60–80%, and 80% up to the account's cutoff.
+Exactly 20% enters rung 1. Positions are derived from raw utilization on every
+tick, including after resets, manual switches and usage on other machines;
+there is no global counter to advance. The weekly rung uses the fullest 7-day
+or selected per-model weekly window. An account with no 5-hour window has no
+5-hour restriction and ranks as rung 0 for that window.
+
+First exclude disabled, quarantined, unreadable and at/above-cutoff accounts.
+Rank the remainder by lowest 5-hour rung, lowest weekly rung, highest account
+priority, then earliest weekly reset. Exact ties keep the active account. The
+legacy `reservePriorityFloor` pool separation does not apply with explicit
+ladders: consumption position precedes account preference across the fleet.
+If only one ladder is configured, the other window keeps its legacy reserve
+point as a one-boundary ladder, or has only rung 0 if no reserve point is set.
+
+Account-specific cutoffs remain independent of rungs. Personal at a 50% 5-hour
+cutoff uses only part of its 40–60% rung; an 80% weekly cutoff excludes the final
+weekly rung. Work accounts can continue to their own 95% cutoffs. The engine
+refreshes usage and ranks again before committing a switch.
+
+Ordinary rung transitions and priority returns respect the configured cooldown
+(five minutes by default). For example, discover at 20% yields to prefrontal
+below 20%; when prefrontal also reaches 20%, higher-priority discover can reclaim
+work after cooldown. Reaching an eligibility cutoff bypasses this proactive
+cooldown if a replacement is available. If fresh readings show the active
+account recovered, the ordinary cooldown applies again. A concurrent switch
+cannot be overwritten by an escape based on the previous account's cutoff.
+Cutoffs govern automatic selection, not outgoing requests: in-flight work can
+overshoot, and an active login remains when no replacement qualifies.
+
+The monitor logs each account's rungs and next boundary, flags ineligibility
+and stale readings, and explains each switch (lower 5h rung, lower weekly rung,
+priority return, earlier reset, or cutoff escape). JSON also carries progress
+within a rung and the per-account cutoffs; the latest switch decision is saved
+with the auto-switch state. This balances consumption in bands; 5-hour rungs
+take precedence over weekly rungs, so it does not guarantee lasting to a weekly
+reset. Other auto-switch strategies ignore ladder settings.
+
+Restart a long-running `cswap auto` after changing global ladder settings.
+Clear a ladder with `cswap config unset autoswitch.fiveHourLadder` or
+`cswap config unset autoswitch.weeklyLadder` to resume legacy reserve behavior.
+
 ## Keeping weekly quota in reserve
+
+The single reserve points below apply when explicit shared ladders are unset.
 
 For `priority-consume-first`, `autoswitch.weeklyReserveThreshold` adds an optional
 early line for the 7-day window and any selected per-model weekly windows:

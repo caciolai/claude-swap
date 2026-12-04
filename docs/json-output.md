@@ -57,3 +57,19 @@ lines, and `reservePriorityFloor` (the preferred pool's minimum priority).
 `threshold` and `weeklyThreshold`
 continue to report the ordinary switch lines. See the
 [reserve rules](auto-switch.md#keeping-weekly-quota-in-reserve).
+
+With [shared consumption ladders](auto-switch.md#shared-consumption-ladders),
+`poll` adds `ladders` (`fiveHour` and `weekly` boundary arrays) and `consumption`,
+keyed by account number. Each account reports `eligible`, `eligibilityReason`,
+`fresh`, `active`, and `priority`. Applicable `fiveHour` and `weekly` windows
+include `pct`, `label`, `rung`, `nextBoundary`, `cutoff`, and `progressPct`
+(0–100 within the current rung, truncated by the account's cutoff). Missing
+windows are omitted. Eligibility describes quota and policy checks; activation
+also requires fresh target usage. Legacy reserve fields are omitted in this
+mode because `ladders` reports the effective boundaries.
+
+Ladder `switch` events add `decision`, containing `reason`, human-readable
+`detail`, `fromAccount`, `toAccount`, `fromConsumption` and `toConsumption`
+snapshots from the final ranking. The additive `cutoff` trigger identifies an
+eligibility escape which bypasses proactive cooldown. Existing triggers and
+fields remain unchanged when ladders are not configured.

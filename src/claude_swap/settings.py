@@ -84,12 +84,32 @@ class AutoSwitchSettings:
     # Prefer hard-eligible accounts at/above this tier, including their
     # reserves, before accounts below it. Zero puts every account in one pool.
     reserve_priority_floor: int = 0
+    # Shared boundaries. None keeps the corresponding legacy reserve point.
+    five_hour_ladder: tuple[float, ...] | None = None
+    weekly_ladder: tuple[float, ...] | None = None
+
+    @property
+    def ladder_enabled(self) -> bool:
+        return self.five_hour_ladder is not None or self.weekly_ladder is not None
+
+    @property
+    def five_hour_boundaries(self) -> tuple[float, ...]:
+        return self.five_hour_ladder if self.five_hour_ladder is not None else (
+            () if self.five_hour_reserve_threshold is None else (self.five_hour_reserve_threshold,)
+        )
+
+    @property
+    def weekly_boundaries(self) -> tuple[float, ...]:
+        return self.weekly_ladder if self.weekly_ladder is not None else (
+            () if self.weekly_reserve_threshold is None else (self.weekly_reserve_threshold,)
+        )
 
     @property
     def reserve_enabled(self) -> bool:
         return (
             self.weekly_reserve_threshold is not None
             or self.five_hour_reserve_threshold is not None
+            or self.ladder_enabled
         )
 
 
@@ -238,6 +258,14 @@ SETTING_SPECS: dict[str, SettingSpec] = {
             help="Use accounts at/above this priority, including reserves, before lower tiers",
         ),
         SettingSpec(
+            "autoswitch", "fiveHourLadder", "five_hour_ladder", "ladder",
+            help="Shared 5h rung boundaries, comma-separated (e.g. 20,40,60,80); priority rotation only",
+        ),
+        SettingSpec(
+            "autoswitch", "weeklyLadder", "weekly_ladder", "ladder",
+            help="Shared weekly rung boundaries, comma-separated (e.g. 20,40,60,80); priority rotation only",
+        ),
+        SettingSpec(
             "autoswitch", "includeApiKeyAccounts", "include_api_key_accounts", "bool",
             help="Allow rotating onto managed API-key accounts (bill per token)",
         ),
@@ -372,6 +400,27 @@ def parse_model_names(value: str | None) -> tuple[str, ...]:
     return tuple(seen.values())
 
 
+def parse_ladder(value: object) -> tuple[float, ...]:
+    """Strictly ascending percentage boundaries, shared by CLI and file load."""
+    message = "ladder requires increasing percentages between 0 and 100 (e.g. 20,40,60,80)"
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, (list, tuple)) or not value:
+        raise ValueError(message)
+    result = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, (str, int, float)):
+            raise ValueError(message)
+        try:
+            pct = float(item)
+        except (ValueError, OverflowError):
+            raise ValueError(message) from None
+        if not math.isfinite(pct) or not 0 < pct < 100 or (result and pct <= result[-1]):
+            raise ValueError(message)
+        result.append(pct)
+    return tuple(result)
+
+
 def _clamped(settings: AutoSwitchSettings) -> AutoSwitchSettings:
     """Clamp values into the SETTING_SPECS ranges; bad types → the default."""
 
@@ -397,6 +446,12 @@ def _clamped(settings: AutoSwitchSettings) -> AutoSwitchSettings:
         if spec.kind in ("float", "int"):
             clamped = num(value, spec.default, spec.lo, spec.hi)
             kwargs[spec.field] = int(clamped) if spec.kind == "int" else clamped
+        elif spec.kind == "ladder":
+            try:
+                kwargs[spec.field] = None if value is None else parse_ladder(value)
+            except ValueError:
+                _logger.warning("settings.json: %s has invalid ladder boundaries; using default", spec.dotted)
+                kwargs[spec.field] = spec.default
         elif spec.kind == "bool":
             if isinstance(value, str):
                 # Never bool(str): bool("false") is True, so a hand-edited
@@ -663,6 +718,11 @@ def parse_setting_value(spec: SettingSpec, raw_value: str):
     ConfigError so the user learns about the problem when setting the value,
     not by silently degraded behavior at `cswap auto` time.
     """
+    if spec.kind == "ladder":
+        try:
+            return parse_ladder(raw_value)
+        except ValueError as exc:
+            raise ConfigError(f"{spec.dotted}: {exc}") from None
     if spec.kind == "bool":
         # Never bool(str): bool("false") is True.
         parsed = _BOOL_WORDS.get(raw_value.strip().lower())
@@ -714,6 +774,8 @@ def format_setting_value(value) -> str:
         return "(none)"
     if isinstance(value, bool):
         return "true" if value else "false"
+    if isinstance(value, (tuple, list)):
+        return ",".join(format_setting_value(item) for item in value)
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return str(value)

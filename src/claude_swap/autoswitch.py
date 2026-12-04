@@ -43,6 +43,7 @@ import math
 import random
 import threading
 import time
+from bisect import bisect_right
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
@@ -278,6 +279,8 @@ class PollEvent(AutoSwitchEvent):
     weekly_reserve_threshold: float | None = None
     five_hour_reserve_threshold: float | None = None
     reserve_priority_floor: int = 0
+    consumption: dict[str, dict] = field(default_factory=dict)
+    ladders: dict[str, list[float]] = field(default_factory=dict)
 
     def _fields(self) -> dict:
         fields = {
@@ -289,6 +292,9 @@ class PollEvent(AutoSwitchEvent):
             fields["fetchErrors"] = self.fetch_errors
         if self.windows:
             fields["windowsPct"] = self.windows
+        if self.consumption:
+            fields["consumption"] = self.consumption
+            fields["ladders"] = self.ladders
         if self.weekly_threshold is not None:
             fields["weeklyThreshold"] = self.weekly_threshold
         if self.weekly_reserve_threshold is not None:
@@ -302,12 +308,26 @@ class PollEvent(AutoSwitchEvent):
     def _describe(self, num: str) -> str:
         wins = self.windows.get(num)
         if wins:
-            return " · ".join(f"{name} {pct:.0f}%" for name, pct in wins.items())
+            return " · ".join(f"{name} {pct:.0f}%" for name, pct in wins.items()) + self._rungs(num)
         h = self.headroom.get(num)
         if h is not None:
             return f"{100 - h:.0f}%"
         err = self.fetch_errors.get(num)
         return f"? ({err})" if err else "?"
+
+    def _rungs(self, num: str) -> str:
+        status = self.consumption.get(num, {})
+        parts = []
+        for key, label in (("fiveHour", "5h"), ("weekly", "7d")):
+            if key in status:
+                window = status[key]
+                parts.append(f"{label} rung {window['rung']} -> {pct_label(window['nextBoundary'])}%")
+        if not parts:
+            return ""
+        flags = "" if status.get("eligible") else "; ineligible"
+        if not status.get("fresh", True):
+            flags += "; stale"
+        return " [" + ", ".join(parts) + flags + "]"
 
     def human(self) -> str:
         if self.active is None:
@@ -345,29 +365,35 @@ class PollEvent(AutoSwitchEvent):
         )
         if self.five_hour_reserve_threshold is not None:
             reserve += f"; 5h reserve at {pct_label(self.five_hour_reserve_threshold)}%"
+        if self.ladders:
+            reserve = ""
         return (
             f"Account-{num} ({self.active.get('email')}): {used} "
-            f"(switch at {pct_label(line)}%{reserve}){tail}"
+            f"(switch at {pct_label(line)}%{reserve}){self._rungs(str(num))}{tail}"
         )
 
 
 @dataclass(frozen=True)
 class SwitchEvent(AutoSwitchEvent):
     kind: ClassVar[str] = "switch"
-    trigger: str  # "proactive" | "at-limit" | "failover" | "consume-first" | "priority"
+    trigger: str  # "proactive" | "at-limit" | "failover" | "consume-first" | "priority" | "cutoff"
     from_ref: dict | None
     to_ref: dict | None
     warnings: list[str] = field(default_factory=list)
     dry_run: bool = False
+    decision: dict | None = None
 
     def _fields(self) -> dict:
-        return {
+        fields = {
             "trigger": self.trigger,
             "from": self.from_ref,
             "to": self.to_ref,
             "warnings": self.warnings,
             "dryRun": self.dry_run,
         }
+        if self.decision is not None:
+            fields["decision"] = self.decision
+        return fields
 
     def human(self) -> str:
         src = (
@@ -379,7 +405,8 @@ class SwitchEvent(AutoSwitchEvent):
             else "?"
         )
         prefix = "[dry-run] would switch" if self.dry_run else "Switched"
-        return f"{prefix} {src} -> {dst} ({self.trigger})"
+        detail = f" | {self.decision['detail']}" if self.decision else ""
+        return f"{prefix} {src} -> {dst} ({self.trigger}){detail}"
 
 
 @dataclass(frozen=True)
@@ -631,6 +658,43 @@ def _account_settings(
     """
     weekly = getattr(thresholds, "weekly_overrides", {}).get(number)
     return settings if weekly is None else replace(settings, weekly_threshold=weekly)
+
+
+def _consumption_status(
+    value: dict | str | None, settings: AutoSwitchSettings, line: float,
+    models: Sequence[str] = (),
+) -> dict:
+    """Derived rungs and progress, using raw percentages and independent cutoffs.
+
+    At a boundary the next rung starts (bisect_right); at a cutoff the
+    account stops qualifying. A missing 5h window has no rung or restriction.
+    Weekly position follows the fullest relevant 7d/per-model window.
+    """
+    windows = oauth.relevant_windows(value if isinstance(value, dict) else None, models)
+    binding = binding_window(windows, line, settings.weekly_threshold)
+    status = {"eligible": binding is not None and not binding.over}
+    for key, candidates, boundaries, cutoff in (
+        ("fiveHour", [w for w in windows if w[0] == "5h"], settings.five_hour_boundaries, line),
+        ("weekly", [w for w in windows if w[0] not in ("5h", oauth.REJECTED_LABEL)],
+         settings.weekly_boundaries, settings.weekly_threshold if settings.weekly_threshold is not None else line),
+    ):
+        if not candidates:
+            continue
+        label, pct, _ = max(candidates, key=lambda window: window[1])
+        rung = bisect_right(boundaries, pct)
+        lower = boundaries[rung - 1] if rung else 0.0
+        upper = min(boundaries[rung] if rung < len(boundaries) else cutoff, cutoff)
+        progress = (pct - lower) / (upper - lower) * 100 if upper > lower else 100.0
+        status[key] = {
+            "pct": pct, "label": label, "rung": rung, "nextBoundary": upper,
+            "cutoff": cutoff, "progressPct": max(0.0, min(progress, 100.0)),
+        }
+    return status
+
+
+def _consumption_key(status: dict) -> tuple[int, int]:
+    return (status.get("fiveHour", {}).get("rung", 0),
+            status.get("weekly", {}).get("rung", 0))
 
 
 def _every_candidate_above_threshold(
@@ -1048,8 +1112,15 @@ class AutoSwitchEngine:
                 weekly_line if weekly_line is not None else self._min_effective_threshold(thresholds),
                 *thresholds.weekly_overrides.values(),
             )
+        five_hour_line = self._min_effective_threshold(thresholds)
+        if self.settings.strategy == "priority-consume-first" and self.settings.ladder_enabled:
+            if self.settings.five_hour_boundaries:
+                five_hour_line = min(five_hour_line, self.settings.five_hour_boundaries[0])
+            if self.settings.weekly_boundaries:
+                weekly_line = min(weekly_line if weekly_line is not None else five_hour_line,
+                                  self.settings.weekly_boundaries[0])
         self.switcher.set_poll_policy_inputs(
-            self._min_effective_threshold(thresholds),
+            five_hour_line,
             weekly_line,
             self._models,
         )
@@ -1195,12 +1266,20 @@ class AutoSwitchEngine:
                 threshold=thresholds[current],
                 weekly_threshold=_account_settings(settings, thresholds, current).weekly_threshold,
                 weekly_reserve_threshold=(
-                    settings.weekly_reserve_threshold if priority_mode else None
+                    settings.weekly_reserve_threshold if priority_mode and not settings.ladder_enabled else None
                 ),
                 five_hour_reserve_threshold=(
-                    settings.five_hour_reserve_threshold if priority_mode else None
+                    settings.five_hour_reserve_threshold if priority_mode and not settings.ladder_enabled else None
                 ),
                 reserve_priority_floor=settings.reserve_priority_floor,
+                consumption=(
+                    self._consumption_snapshot(current, usage, entries, settings, thresholds, policies, quarantined)
+                    if priority_mode and settings.ladder_enabled else {}
+                ),
+                ladders=(
+                    {"fiveHour": list(settings.five_hour_boundaries), "weekly": list(settings.weekly_boundaries)}
+                    if priority_mode and settings.ladder_enabled else {}
+                ),
                 fetch_errors={
                     num: entry.last_error
                     for num, entry in entries.items()
@@ -1270,6 +1349,8 @@ class AutoSwitchEngine:
             else:
                 # Exhaustion is physical: at-limit reads the raw headroom.
                 trigger = "at-limit" if active_headroom <= 0 else "proactive"
+                if priority_mode and settings.ladder_enabled and active_headroom > 0:
+                    trigger = "cutoff"
         else:
             if usage.get(current) == USAGE_TOKEN_EXPIRED:
                 # Expired and the refresh could not complete this pass (lock
@@ -1520,9 +1601,16 @@ class AutoSwitchEngine:
                 thresholds=thresholds,
             )
 
-        priority_active_ready = priority_mode and current in switchable and self._priority_ready(
+        active_within_cutoffs = priority_mode and self._priority_ready(
             usage.get(current), headroom.get(current), _account_settings(settings, thresholds, current), thresholds[current]
         )
+        priority_active_ready = priority_mode and current in switchable and active_within_cutoffs
+        if trigger == "cutoff" and active_within_cutoffs:
+            # Fresh readings recovered the active account: this is now an
+            # ordinary ladder move and must respect cooldown at commit.
+            trigger = "priority"
+        elif priority_mode and settings.ladder_enabled and active_headroom is not None and not active_within_cutoffs:
+            trigger = "at-limit" if active_headroom <= 0 else "cutoff"
         if (
             not ordered and api_key_candidates
             and trigger not in ("consume-first", "priority")
@@ -1539,7 +1627,9 @@ class AutoSwitchEngine:
                     reason="already-consuming-priority",
                     detail=(
                         "active account is preferred within the available normal/reserve pool"
-                        if settings.reserve_enabled
+                        if settings.reserve_enabled and not settings.ladder_enabled
+                        else "active account has the best consumption rungs, priority and reset time"
+                        if settings.ladder_enabled
                         else "no usable account has higher priority or an earlier weekly reset in this tier"
                     ),
                 ))
@@ -1646,6 +1736,10 @@ class AutoSwitchEngine:
         systemic = ""
         for num in ordered:
             email = self.switcher.account_email(num)
+            perform_kwargs = (
+                {"decision": self._ladder_decision(current, num, usage, settings, thresholds, policies, trigger)}
+                if priority_mode and settings.ladder_enabled else {}
+            )
             if trigger == "consume-first" or (priority_mode and num in oauth_candidates):
                 # The phase-2 refetch is best-effort: the collector refuses
                 # accounts in failure backoff or claimed by a concurrent
@@ -1673,7 +1767,7 @@ class AutoSwitchEngine:
             if self.dry_run:
                 # Dry-run stops at the decision: no token refresh, no
                 # quarantine writes — freshening is a mutation.
-                return self._perform(num, email, trigger, left_snapshot)
+                return self._perform(num, email, trigger, left_snapshot, **perform_kwargs)
             status = self._freshen_target(num, email)
             if status == "identity-conflict":
                 # The slot's credential is alive but belongs to a different
@@ -1704,7 +1798,7 @@ class AutoSwitchEngine:
                 continue
             if status in ("skip-live-session", "skip-live-login"):
                 continue
-            return self._perform(num, email, trigger, left_snapshot)
+            return self._perform(num, email, trigger, left_snapshot, **perform_kwargs)
 
         if systemic or transient_failure:
             self._emit(
@@ -2162,6 +2256,11 @@ class AutoSwitchEngine:
         Include the active account throughout: a parked reserve cannot reclaim
         a normal account's work, and an active reserve holds when its peers
         offer no better capacity class. No extra state is needed on restart.
+
+        Explicit shared ladders replace those filters: compare the 5h rung,
+        weekly rung, priority, then reset time across all eligible accounts.
+        A ladder rung is comparable across the fleet, so the legacy preferred
+        pool floor does not apply. Both forms use fresh pre-switch ranking.
         """
         def key(num: str) -> tuple[int, float]:
             reset = _seven_day_reset_ts(usage.get(num), now)
@@ -2176,6 +2275,21 @@ class AutoSwitchEngine:
             usage.get(current), headroom.get(current), _account_settings(settings, thresholds, current), thresholds[current]
         ):
             eligible.add(current)
+        if settings.ladder_enabled:
+            positions = {
+                num: _consumption_key(_consumption_status(
+                    usage.get(num), _account_settings(settings, thresholds, num), thresholds[num], self._models,
+                )) for num in eligible
+            }
+            def ladder_key(num: str) -> tuple:
+                return (*positions[num], *key(num))
+
+            active_key = ladder_key(current) if current in eligible else None
+            ordered = [num for num in oauth_candidates if num in eligible
+                       and (active_key is None or ladder_key(num) < active_key)]
+            ordered.sort(key=ladder_key)
+            return (ordered, any(headroom.get(num) is not None for num in oauth_candidates),
+                    _seven_day_reset_ts(usage.get(current), now))
         if settings.reserve_enabled:
             preferred = {
                 num for num in eligible
@@ -2626,6 +2740,7 @@ class AutoSwitchEngine:
         email: str,
         trigger: str,
         left: tuple[float | None, float],
+        *, decision: dict | None = None,
     ) -> TickOutcome:
         if self.dry_run:
             current = self.switcher.current_account_number()
@@ -2636,6 +2751,7 @@ class AutoSwitchEngine:
                     from_ref=_ref(current, current_email) if current else None,
                     to_ref=_ref(number, email),
                     dry_run=True,
+                    decision=decision,
                 )
             )
             return TickOutcome.SWITCHED
@@ -2648,6 +2764,12 @@ class AutoSwitchEngine:
         # state lock.
         with self._state_lock():
             state = self._read_state()
+            if trigger == "cutoff" and decision is not None and (
+                self.switcher.current_account_number() != str(decision["fromAccount"])
+            ):
+                self._emit(NoSwitchEvent(reason="active-account-changed",
+                                         detail="another switch replaced the account whose cutoff was reached"))
+                return TickOutcome.NO_ACTION
             if trigger in ("proactive", "consume-first", "priority") and self._in_cooldown(state):
                 self._emit(NoSwitchEvent(reason="cooldown"))
                 return TickOutcome.NO_ACTION
@@ -2683,6 +2805,10 @@ class AutoSwitchEngine:
             # nulls then runs the wrong legs. Record it directly so the
             # reader never has to guess.
             state["leftTrigger"] = trigger
+            if decision is not None:
+                state["lastDecision"] = decision
+            else:
+                state.pop("lastDecision", None)
             atomic_write_json(self.state_path, state)
 
         self._emit(
@@ -2691,11 +2817,54 @@ class AutoSwitchEngine:
                 from_ref=result.get("from"),
                 to_ref=result.get("to"),
                 warnings=result.get("warnings", []),
+                decision=decision,
             )
         )
         return TickOutcome.SWITCHED
 
     # -- helpers --------------------------------------------------------------
+
+    def _consumption_snapshot(self, current, usage, entries, settings, thresholds, policies, quarantined):
+        enabled = set(self.switcher.switchable_account_numbers())
+        result = {}
+        for num, value in usage.items():
+            status = _consumption_status(value, _account_settings(settings, thresholds, num), thresholds[num], self._models)
+            status.update(priority=policies.get(num, AccountPolicy()).priority, active=num == current,
+                          fresh=num in entries and entries[num].fresh(self.clock()))
+            reason = (
+                "disabled" if num not in enabled else "quarantined" if num in quarantined
+                else "api-key" if self.switcher.account_kind_for(num) == "api_key"
+                else "cutoff" if not status["eligible"] and ("fiveHour" in status or "weekly" in status)
+                else "usage-unavailable" if not status["eligible"] else "eligible"
+            )
+            status["eligible"] = reason == "eligible"
+            status["eligibilityReason"] = reason
+            result[num] = status
+        return result
+
+    def _ladder_decision(self, current, target, usage, settings, thresholds, policies, trigger):
+        positions = {}
+        for num in (current, target):
+            positions[num] = _consumption_status(
+                usage.get(num), _account_settings(settings, thresholds, num), thresholds[num], self._models,
+            )
+            positions[num]["priority"] = policies.get(num, AccountPolicy()).priority
+        left, right = positions[current], positions[target]
+        before, after = _consumption_key(left), _consumption_key(right)
+        if trigger in ("cutoff", "at-limit"):
+            reason, detail = "eligibility-cutoff", "active account reached an eligibility cutoff"
+        elif trigger == "failover":
+            reason, detail = "failover", "active usage unavailable; using an eligible account"
+        elif after[0] < before[0]:
+            reason, detail = "lower-five-hour-rung", f"lower 5h rung {before[0]} -> {after[0]}"
+        elif after[1] < before[1]:
+            reason, detail = "lower-weekly-rung", f"lower weekly rung {before[1]} -> {after[1]}"
+        elif right["priority"] > left["priority"]:
+            reason, detail = "account-priority", f"same rungs {after}; higher account priority"
+        else:
+            reason, detail = "weekly-reset", f"same rungs {after} and priority; earlier weekly reset"
+        return {"reason": reason, "detail": detail, "fromAccount": int(current), "toAccount": int(target),
+                "fromConsumption": left, "toConsumption": right}
 
     def _binding(
         self, value: dict | str | None, settings: AutoSwitchSettings, line: float

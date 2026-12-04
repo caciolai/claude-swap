@@ -1152,7 +1152,7 @@ Defaults live in settings.json in the backup root; flags override them.
 
     from claude_swap.autoswitch import AutoSwitchEngine, AutoSwitchEvent, pct_label
     from claude_swap.printer import accent, yellowed
-    from claude_swap.settings import load_settings, merged_with_cli
+    from claude_swap.settings import load_settings, merged_with_cli, format_setting_value
 
     def jsonl_emit(event: AutoSwitchEvent) -> None:
         print(json.dumps(event.to_json()), flush=True)
@@ -1196,13 +1196,17 @@ Defaults live in settings.json in the backup root; flags override them.
             )
             reserve = ""
             if settings.strategy == "priority-consume-first" and settings.reserve_enabled:
-                for label, line in (
-                    ("weekly", settings.weekly_reserve_threshold),
-                    ("5h", settings.five_hour_reserve_threshold),
-                ):
-                    if line is not None:
-                        reserve += f", {label} reserve {pct_label(line)}%"
-                reserve += f" (preferred priority >= {settings.reserve_priority_floor})"
+                if settings.ladder_enabled:
+                    reserve = (f", 5h ladder [{format_setting_value(settings.five_hour_boundaries)}]"
+                               f", weekly ladder [{format_setting_value(settings.weekly_boundaries)}]")
+                else:
+                    for label, line in (
+                        ("weekly", settings.weekly_reserve_threshold),
+                        ("5h", settings.five_hour_reserve_threshold),
+                    ):
+                        if line is not None:
+                            reserve += f", {label} reserve {pct_label(line)}%"
+                    reserve += f" (preferred priority >= {settings.reserve_priority_floor})"
             print(
                 dimmed(
                     f"Auto-switch running: threshold {pct_label(settings.threshold)}%"
