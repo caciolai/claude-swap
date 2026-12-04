@@ -146,6 +146,8 @@ class AccountPolicy:
 
     threshold: float | None = None
     priority: int = 0
+    # Overrides the global weekly line for 7d and selected model windows.
+    weekly_threshold: float | None = None
 
 
 class Platform(Enum):

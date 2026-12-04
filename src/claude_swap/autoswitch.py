@@ -609,12 +609,28 @@ class ThresholdMap(dict):
     from a ``KeyError`` mid-tick, in a code path that runs unattended.
     """
 
-    def __init__(self, overrides: Mapping[str, float], default: float) -> None:
+    def __init__(
+        self, overrides: Mapping[str, float], default: float,
+        *, weekly_overrides: Mapping[str, float] | None = None,
+    ) -> None:
         super().__init__(overrides)
         self.default = default
+        self.weekly_overrides = dict(weekly_overrides or {})
 
     def __missing__(self, key: str) -> float:
         return self.default
+
+
+def _account_settings(
+    settings: AutoSwitchSettings, thresholds: Mapping[str, float], number: str,
+) -> AutoSwitchSettings:
+    """Apply a weekly override from the same policy snapshot as the 5h line.
+
+    Plain mappings used by ranking callers carry only 5h overrides. A live
+    tick's ThresholdMap carries both, so re-ranking never re-reads policies.
+    """
+    weekly = getattr(thresholds, "weekly_overrides", {}).get(number)
+    return settings if weekly is None else replace(settings, weekly_threshold=weekly)
 
 
 def _every_candidate_above_threshold(
@@ -973,6 +989,11 @@ class AutoSwitchEngine:
                 if policy.threshold is not None
             },
             effective.threshold,
+            weekly_overrides={
+                num: policy.weekly_threshold
+                for num, policy in policies.items()
+                if policy.weekly_threshold is not None
+            },
         )
 
     def _min_effective_threshold(
@@ -1021,9 +1042,15 @@ class AutoSwitchEngine:
         per-tick cost is one ``switchable_account_numbers()`` read, which
         ``_tick_inner`` already performs for candidate construction.
         """
+        weekly_line = self.settings.weekly_threshold
+        if thresholds.weekly_overrides:
+            weekly_line = min(
+                weekly_line if weekly_line is not None else self._min_effective_threshold(thresholds),
+                *thresholds.weekly_overrides.values(),
+            )
         self.switcher.set_poll_policy_inputs(
             self._min_effective_threshold(thresholds),
-            self.settings.weekly_threshold,
+            weekly_line,
             self._models,
         )
 
@@ -1156,7 +1183,7 @@ class AutoSwitchEngine:
             current,
             quarantined,
             threshold=thresholds[current],
-            weekly_threshold=settings.weekly_threshold,
+            weekly_threshold=_account_settings(settings, thresholds, current).weekly_threshold,
         )
         self._emit(
             PollEvent(
@@ -1166,7 +1193,7 @@ class AutoSwitchEngine:
                 # render as "the threshold" must be the one the departure
                 # gate below actually used, or the UI contradicts the engine.
                 threshold=thresholds[current],
-                weekly_threshold=settings.weekly_threshold,
+                weekly_threshold=_account_settings(settings, thresholds, current).weekly_threshold,
                 weekly_reserve_threshold=(
                     settings.weekly_reserve_threshold if priority_mode else None
                 ),
@@ -1213,7 +1240,7 @@ class AutoSwitchEngine:
             # lines.py). A readable headroom means a readable window, so the
             # account-wide fallback is unreachable; kept as the exact old test.
             active_binding = self._binding(
-                usage.get(current), settings, thresholds[current]
+                usage.get(current), _account_settings(settings, thresholds, current), thresholds[current]
             )
             below = (
                 not active_binding.over
@@ -1396,7 +1423,7 @@ class AutoSwitchEngine:
                 if settings.reserve_enabled and not (
                     current in switchable and self._priority_ready(
                         kw["usage"].get(current), kw["headroom"].get(current),
-                        settings, thresholds[current],
+                        _account_settings(settings, thresholds, current), thresholds[current],
                     )
                 ):
                     # A required escape must not let stale normal capacity
@@ -1494,7 +1521,7 @@ class AutoSwitchEngine:
             )
 
         priority_active_ready = priority_mode and current in switchable and self._priority_ready(
-            usage.get(current), headroom.get(current), settings, thresholds[current]
+            usage.get(current), headroom.get(current), _account_settings(settings, thresholds, current), thresholds[current]
         )
         if (
             not ordered and api_key_candidates
@@ -1611,7 +1638,7 @@ class AutoSwitchEngine:
                 self._models,
                 decided_now,
                 threshold=thresholds[current],
-                weekly_threshold=settings.weekly_threshold,
+                weekly_threshold=_account_settings(settings, thresholds, current).weekly_threshold,
                 scale=settings.threshold,
             ),
         )
@@ -1811,7 +1838,7 @@ class AutoSwitchEngine:
                 # `_left_account_recovered` uses when it, too, has no active
                 # to compare against: would the ranking accept the peer as a
                 # landing spot, i.e. is it under every one of its own lines?
-                left = self._binding(usage.get(barred), settings, thresholds[barred])
+                left = self._binding(usage.get(barred), _account_settings(settings, thresholds, barred), thresholds[barred])
                 if left is not None and not left.over:
                     return None
         return barred
@@ -1993,7 +2020,7 @@ class AutoSwitchEngine:
             # when a nearer window starts binding, never as a side effect
             # of the active spending down -- the failure mode a bare
             # dominance leg has, guarded directly in the mutation table.
-            peer = self._binding(usage.get(barred), settings, thresholds[barred])
+            peer = self._binding(usage.get(barred), _account_settings(settings, thresholds, barred), thresholds[barred])
             if peer is not None and not peer.over:
                 return True
             peer_recovery_ts = _binding_recovery_ts(
@@ -2001,7 +2028,7 @@ class AutoSwitchEngine:
                 self._models,
                 now,
                 threshold=thresholds[barred],
-                weekly_threshold=settings.weekly_threshold,
+                weekly_threshold=_account_settings(settings, thresholds, barred).weekly_threshold,
                 scale=settings.threshold,
             )
             active_recovery_ts = _binding_recovery_ts(
@@ -2009,7 +2036,7 @@ class AutoSwitchEngine:
                 self._models,
                 now,
                 threshold=thresholds[current],
-                weekly_threshold=settings.weekly_threshold,
+                weekly_threshold=_account_settings(settings, thresholds, current).weekly_threshold,
                 scale=settings.threshold,
             )
             # The active's recovery must be a REAL measurement, not merely
@@ -2074,7 +2101,7 @@ class AutoSwitchEngine:
                     return True
             else:
                 peer = self._binding(
-                    usage.get(barred), settings, thresholds[barred]
+                    usage.get(barred), _account_settings(settings, thresholds, barred), thresholds[barred]
                 )
                 if peer is not None and not peer.over:
                     return True
@@ -2094,7 +2121,7 @@ class AutoSwitchEngine:
                 self._models,
                 now,
                 threshold=thresholds[barred],
-                weekly_threshold=settings.weekly_threshold,
+                weekly_threshold=_account_settings(settings, thresholds, barred).weekly_threshold,
                 scale=settings.threshold,
             )
             < was - RECOVERY_HYSTERESIS_S
@@ -2143,10 +2170,10 @@ class AutoSwitchEngine:
 
         eligible = {
             num for num in oauth_candidates
-            if self._priority_ready(usage.get(num), headroom.get(num), settings, thresholds[num])
+            if self._priority_ready(usage.get(num), headroom.get(num), _account_settings(settings, thresholds, num), thresholds[num])
         }
         if active_enabled and self._priority_ready(
-            usage.get(current), headroom.get(current), settings, thresholds[current]
+            usage.get(current), headroom.get(current), _account_settings(settings, thresholds, current), thresholds[current]
         ):
             eligible.add(current)
         if settings.reserve_enabled:
@@ -2230,7 +2257,7 @@ class AutoSwitchEngine:
         # consume-first phase-2 refetch hands in fresh `usage`, so nothing the
         # trigger computed is reused here.
         bindings = {
-            num: self._binding(usage.get(num), settings, thresholds[num])
+            num: self._binding(usage.get(num), _account_settings(settings, thresholds, num), thresholds[num])
             for num in (*oauth_candidates, current)
         }
         active_binding = bindings[current]
@@ -2320,7 +2347,7 @@ class AutoSwitchEngine:
             # Points left before the candidate reaches the nearest of its own
             # lines, each window in its own points (`lines.line_room`); the
             # single line against raw `h` when it reports no window.
-            room = self._room(usage.get(num), settings, thresholds[num])
+            room = self._room(usage.get(num), _account_settings(settings, thresholds, num), thresholds[num])
             if room is None:
                 room = thresholds[num] - (100.0 - h)
             over = (

@@ -27,6 +27,22 @@ One threshold compared against the busiest window forces the same number on wind
 
 `cswap threshold <num|email> <pct>` gives one account its own switch-away line (50–99.9) in place of the global one: auto-switch leaves that account when *its* line is reached and prefers candidates still under *theirs*, with ranking and the hysteresis margin counting room under each account's own line rather than raw headroom. Like the global threshold it is a switch-away line, not a hard cap — with nothing under its line, or the active account at its limit, it still lands somewhere rather than stall (`priority-consume-first` is the exception: it holds, see below). With a weekly line set, the override applies to the 5-hour window only. Accounts without one keep the global threshold. `cswap threshold` alone lists the default and every override, `--unset` clears one, and the [TUI](../README.md#interactive-dashboard-tui) shows a `th 85%` badge.
 
+### A per-account weekly line
+
+`cswap threshold personal 80 --weekly` gives personal its own 80% line for the
+7-day window and any selected per-model weekly windows, independently of its
+5-hour override. Work accounts without a weekly override keep the global
+`autoswitch.weeklyThreshold`. Use `cswap threshold --weekly` to list weekly
+overrides and `cswap threshold personal --weekly --unset` to inherit again.
+The engine reads these per-account changes on every tick; no restart is needed.
+
+Under `priority-consume-first`, an account at or above its weekly line is never
+a landing target, even during failover or when all other accounts are spent.
+If the active account crosses its line, rotation switches to an eligible peer.
+This is a switching safeguard, not request enforcement: polling and in-flight
+turns can overshoot, and if no peer is eligible the current login remains active.
+The other strategies retain their documented above-the-lines escape behavior.
+
 ## Account priority tiers
 
 `cswap priority <num|email> <tier>` ranks an account for the `priority-consume-first` strategy: higher tiers are used first, accounts without one are tier 0 (valid tiers are 0–1000), and within a tier the account whose weekly window resets soonest goes first. It moves back to a higher tier as soon as that account is usable again (after the cooldown), and it never lands on an account at or over its switch lines — when nothing qualifies, even at the limit, it holds and keeps polling instead of relaxing them. Tiers alone change nothing; `best`, `weekly-first`, `consume-first`, and manual switching ignore them. It uses neither the hysteresis margin nor the exhausted slow cadence described above: equal tiers and reset times keep the active account, and a blocked state keeps polling at the normal interval. `cswap priority` lists every account's tier and `--unset` clears one.

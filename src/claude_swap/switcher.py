@@ -2538,7 +2538,7 @@ class ClaudeAccountSwitcher:
     #: rewrites from the new credential. ``add_account`` and
     #: ``add_account_from_token`` rebuild a ``--slot`` record wholesale and
     #: carry exactly these across; a new per-account setting belongs here.
-    USER_ACCOUNT_SETTINGS: tuple[str, ...] = ("alias", "disabled", "threshold", "priority")
+    USER_ACCOUNT_SETTINGS: tuple[str, ...] = ("alias", "disabled", "threshold", "priority", "weeklyThreshold")
 
     @classmethod
     def _carried_settings(cls, record: dict | None) -> dict:
@@ -2598,7 +2598,12 @@ class ClaudeAccountSwitcher:
             priority = normalize_account_priority(record.get("priority", 0))
         except ValueError:
             priority = 0
-        return AccountPolicy(threshold=threshold, priority=priority)
+        raw_weekly = record.get("weeklyThreshold")
+        try:
+            weekly_threshold = None if raw_weekly is None else normalize_account_threshold(raw_weekly)
+        except ValueError:
+            weekly_threshold = None
+        return AccountPolicy(threshold=threshold, priority=priority, weekly_threshold=weekly_threshold)
 
     def account_policies(self) -> dict[str, AccountPolicy]:
         """Every managed slot's auto-switch policy, from one sequence read.
@@ -2653,8 +2658,14 @@ class ClaudeAccountSwitcher:
             raise AccountNotFoundError(f"Account-{account_num} does not exist")
         return account_num, email, data, record
 
-    def set_account_threshold(self, identifier: str, threshold: object | None) -> None:
+    def set_account_threshold(
+        self, identifier: str, threshold: object | None, *, weekly: bool = False,
+    ) -> None:
         """Set or clear one account's own switch-away threshold.
+
+        With ``weekly=True``, set the independent 7d/per-model weekly line
+        instead, inheriting ``autoswitch.weeklyThreshold`` when unset. The
+        ordinary override then continues to govern the 5h window.
 
         The per-account value replaces ``autoswitch.threshold`` for this
         account only, in both directions: the departure gate uses the *active*
@@ -2682,13 +2693,15 @@ class ClaudeAccountSwitcher:
         # Validate first: a bad value must never reach the file. Resolution
         # order matters only in that both checks precede the single write.
         normalized = None if threshold is None else normalize_account_threshold(threshold)
+        key = "weeklyThreshold" if weekly else "threshold"
+        label = "weekly threshold" if weekly else "threshold"
 
         account_num, email, data, record = self._resolve_for_policy_write(identifier)
 
-        current = record.get("threshold")
-        if normalized is None and "threshold" not in record:
+        current = record.get(key)
+        if normalized is None and key not in record:
             print(dimmed(
-                f"Account-{account_num} ({email}) has no threshold override "
+                f"Account-{account_num} ({email}) has no {label} override "
                 f"— already using the global default."
             ))
             return
@@ -2699,22 +2712,22 @@ class ClaudeAccountSwitcher:
             return
 
         if normalized is None:
-            record.pop("threshold", None)
+            record.pop(key, None)
         else:
-            record["threshold"] = normalized
+            record[key] = normalized
         data["lastUpdated"] = get_timestamp()
         self._write_json(self.sequence_file, data)
 
         if normalized is None:
-            self._logger.info(f"Cleared threshold for account {account_num}: {email}")
-            print(f"{accent('Cleared')} threshold for Account-{account_num} ({email}) "
+            self._logger.info(f"Cleared {label} for account {account_num}: {email}")
+            print(f"{accent('Cleared')} {label} for Account-{account_num} ({email}) "
                   f"— now using the global default.")
         else:
             self._logger.info(
-                f"Set threshold {normalized:g} for account {account_num}: {email}"
+                f"Set {label} {normalized:g} for account {account_num}: {email}"
             )
             print(f"{accent('Set')} Account-{account_num} ({email}) "
-                  f"threshold to {normalized:g}%.")
+                  f"{label} to {normalized:g}%.")
 
     def set_account_priority(self, identifier: str, priority: object | None) -> None:
         """Set a priority tier, or remove it with None/0. Validate before writing."""

@@ -892,6 +892,7 @@ def _threshold_command(argv: list[str]) -> None:
 Examples:
   cswap threshold 2 85
   cswap threshold user@example.com 99.9
+  cswap threshold personal 80 --weekly # own 7d/per-model switch line
   cswap threshold 2 --unset           # back to the global default
   cswap threshold                     # list the global default and overrides
 
@@ -916,6 +917,10 @@ Valid range: {ACCOUNT_THRESHOLD_MIN:g}-{ACCOUNT_THRESHOLD_MAX:g} (percent used).
     parser.add_argument(
         "--unset", action="store_true", help="Remove the account's override"
     )
+    parser.add_argument(
+        "--weekly", action="store_true",
+        help="Set or list the account's 7d/per-model threshold instead of its 5h threshold",
+    )
     parser.add_argument("--debug", action="store_true", help="Enable debug logging")
     args = parser.parse_args(argv)
 
@@ -931,11 +936,11 @@ Valid range: {ACCOUNT_THRESHOLD_MIN:g}-{ACCOUNT_THRESHOLD_MAX:g} (percent used).
         _guard_root(switcher)
 
         if args.account is None:
-            _print_threshold_table(switcher)
+            _print_threshold_table(switcher, weekly=args.weekly)
             return
 
         switcher.set_account_threshold(
-            args.account, None if args.unset else args.threshold
+            args.account, None if args.unset else args.threshold, weekly=args.weekly,
         )
     except ValueError as e:
         # normalize_account_threshold's message; it always names the range.
@@ -949,7 +954,7 @@ Valid range: {ACCOUNT_THRESHOLD_MIN:g}-{ACCOUNT_THRESHOLD_MAX:g} (percent used).
         sys.exit(130)
 
 
-def _print_threshold_table(switcher: ClaudeAccountSwitcher) -> None:
+def _print_threshold_table(switcher: ClaudeAccountSwitcher, *, weekly: bool = False) -> None:
     """Print the global switch-away threshold and every per-account override.
 
     The global line is printed unconditionally: an operator reading a list of
@@ -957,15 +962,17 @@ def _print_threshold_table(switcher: ClaudeAccountSwitcher) -> None:
     """
     from claude_swap.settings import load_settings
 
-    default = load_settings(switcher.backup_dir).threshold
-    print(bolded("Switch-away thresholds:"))
-    print(f"  {dimmed('global default')}  {default:g}%")
+    settings = load_settings(switcher.backup_dir)
+    default = settings.weekly_threshold if weekly else settings.threshold
+    print(bolded("Weekly switch-away thresholds:" if weekly else "Switch-away thresholds:"))
+    inherited = f"{default:g}%" if default is not None else "inherits each account's threshold"
+    print(f"  {dimmed('global default')}  {inherited}")
 
     rows = sorted(
         (
-            (num, policy.threshold)
+            (num, policy.weekly_threshold if weekly else policy.threshold)
             for num, policy in switcher.account_policies().items()
-            if policy.threshold is not None
+            if (policy.weekly_threshold if weekly else policy.threshold) is not None
         ),
         key=lambda row: (not row[0].isdigit(), int(row[0]) if row[0].isdigit() else 0),
     )
