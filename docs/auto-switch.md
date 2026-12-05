@@ -100,6 +100,49 @@ Restart a long-running `cswap auto` after changing global ladder settings.
 Clear a ladder with `cswap config unset autoswitch.fiveHourLadder` or
 `cswap config unset autoswitch.weeklyLadder` to resume legacy reserve behavior.
 
+## Durable event history
+
+Keep the full auto-switch event stream independently of terminal scrollback:
+
+```bash
+cswap config set autoswitch.eventLogPath /absolute/path/to/events.jsonl
+cswap config set autoswitch.eventLogMaxBytes 5242880
+cswap config set autoswitch.eventLogBackups 7
+```
+
+Restart the monitor after changing these global settings. Logging is opt-in;
+`cswap config unset autoswitch.eventLogPath` disables it on the next launch.
+All real auto-engine surfaces use the setting, including `cswap auto --once`,
+the dashboard and menu bar. Dry-run never writes event history. The terminal
+output and `--json` stdout stream keep their existing formats.
+
+Every poll, switch, hold, cooldown, sleep and error event is appended as one
+JSON object per line, preserving the existing event schema and full ladder
+decision snapshots. Records add `monitorId` (one engine instance), `pid` and
+`host` so multiple monitors or restarts can be distinguished. The file receives
+typed events, not credential files, authentication headers or conversation text.
+The [JSON reference](json-output.md#durable-event-files) documents the fields.
+
+The defaults rotate at 5 MiB and retain seven backups plus the current file,
+roughly 40 MiB total. `.1` is the newest archive; `.7` is the oldest. Each record
+stays complete: a single event larger than the size limit occupies an oversized
+file rather than being truncated. New files are private (0600 on POSIX), and a
+dedicated lock serializes append and rotation across processes. Writes are
+flushed to disk before the terminal receives the event. File symlinks are
+followed; archives and the lock live beside the resolved target.
+
+An unavailable/full disk, permission error or busy log lock does not stop
+rotation. The monitor reports the write failure once, retries later events,
+and reports a new failure if logging recovers and then fails again. Events
+during a write failure may be absent from history. Existing terminal history
+is not backfilled into the JSONL stream.
+
+Inspect switches in the current file:
+
+```bash
+jq -c 'select(.event == "switch") | {ts, from, to, decision}' /absolute/path/to/events.jsonl
+```
+
 ## Keeping weekly quota in reserve
 
 The single reserve points below apply when explicit shared ladders are unset.

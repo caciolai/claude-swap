@@ -73,3 +73,14 @@ Ladder `switch` events add `decision`, containing `reason`, human-readable
 snapshots from the final ranking. The additive `cutoff` trigger identifies an
 eligibility escape which bypasses proactive cooldown. Existing triggers and
 fields remain unchanged when ladders are not configured.
+
+## Durable event files
+
+The optional [event history](auto-switch.md#durable-event-history) stores the
+same event objects as `cswap auto --json`, including full consumption snapshots
+and switch decisions. Each record also includes `monitorId` (a unique engine
+instance ID), `pid` and `host`. `schemaVersion` and event timestamps retain their
+existing meanings; timestamps are UTC. Each line is a separate JSON object,
+with embedded newlines escaped, and there are no text headers or color codes.
+Rotated files have the same schema; `.1` is the newest archive. A new monitor
+instance gets a new ID and appends to existing history rather than truncating it.

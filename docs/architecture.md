@@ -26,6 +26,7 @@ It works on the same files and Keychain items Claude Code uses, and takes Claude
 - `usage_store.py`: `UsageStore`, the per-account usage table. `poll_policy.py` holds every polling number. `snapshot_source.py` is the read path for dashboards.
 - `oauth.py`: the token, usage and profile endpoints, the header probe, and the formatting of reset times. `subscription.py` reads the plan label; `pace.py` computes the weekly pace marker.
 - `transfer.py`: export and import. `settings.py`: `settings.json`. `migrations.py`: one-time data migrations. `update_check.py`: the PyPI version check.
+- `logging_config.py`: ordinary diagnostic logging and the optional rotating JSONL auto-event sink, with its own append/rotation lock.
 
 **Storage and platform.** Leaf modules that the core calls.
 
@@ -52,7 +53,7 @@ It is one class of about 8,000 lines. The methods sit in roughly this order:
 
 ## State on disk
 
-Everything lives under the backup root (its location per platform is in the [README](../README.md#data-locations)).
+Account state lives under the backup root (its location per platform is in the [README](../README.md#data-locations)). Optional JSONL event history uses its separately configured path.
 
 | Path | Owner | Holds |
 |---|---|---|
@@ -61,6 +62,7 @@ Everything lives under the backup root (its location per platform is in the [REA
 | `cache/usage.json` | `usage_store.py` | Last good usage reading and fetch state per account |
 | `settings.json` | `settings.py` | User preferences |
 | `autoswitch_state.json` | `autoswitch.py` | Cooldown and quarantined accounts |
+| Configured `autoswitch.eventLogPath` | `logging_config.py` | Durable typed auto-switch events and rotated archives |
 | `mappings.json` | `mappings.py` | Directory to account |
 | `sessions/<num>-<email>/` | `session.py` | One Claude Code profile per account |
 
@@ -111,6 +113,12 @@ Read next: the module docstring of `session.py`.
 `AutoSwitchEngine.tick` collects usage, ranks the candidates (`_rank_candidates`), freshens the chosen target's token (`_freshen_target`) and calls `switcher.switch_to`. `cswap auto`, the TUI's auto screen and the menu bar all run this same engine and render its events. Cooldown and quarantine are kept in `autoswitch_state.json` under their own lock, so a cron-driven `--once` and a long-running loop agree.
 
 Read next: the module docstring of `autoswitch.py`. The rules as users see them are in [auto-switch.md](auto-switch.md).
+
+`AutoSwitchEngine._emit` appends real events to the configured JSONL sink before
+calling the frontend. The sink serializes append and rotation with an independent
+file lock and never takes engine-state or credential locks. A logging failure is
+reported to the frontend without recursively writing another log event, and
+rotation continues. Dry-run does not write event history.
 
 ## Rules that hold everywhere
 

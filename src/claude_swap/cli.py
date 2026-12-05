@@ -1214,6 +1214,12 @@ Defaults live in settings.json in the backup root; flags override them.
                     f"{' (dry-run)' if args.dry_run else ''} — Ctrl-C to stop"
                 )
             )
+        if not args.json and not args.dry_run and settings.event_log_path:
+            print(dimmed(
+                f"JSONL event history: {settings.event_log_path} "
+                f"(rotate at {settings.event_log_max_bytes:,} bytes; "
+                f"{settings.event_log_backups} backups)"
+            ))
         sys.exit(engine.run_loop())
     except ClaudeSwitchError as e:
         if args.json:

@@ -55,6 +55,7 @@ from claude_swap.exceptions import ClaudeSwitchError
 from claude_swap.json_output import SCHEMA_VERSION, USAGE_TOKEN_EXPIRED
 from claude_swap.lines import BindingWindow, binding_window, line_room, window_line
 from claude_swap.locking import FileLock
+from claude_swap.logging_config import AutoSwitchEventLog
 from claude_swap.models import AccountPolicy
 from claude_swap.poll_policy import (
     ESCALATION_MARGIN_PCT,
@@ -792,6 +793,12 @@ class AutoSwitchEngine:
         )
         self.on_event = on_event
         self.dry_run = dry_run
+        self._event_log = (
+            AutoSwitchEventLog(settings.event_log_path, max_bytes=settings.event_log_max_bytes,
+                               backups=settings.event_log_backups)
+            if settings.event_log_path else None
+        )
+        self._event_log_error_reported = False
         self.state_path = state_path or (switcher.backup_dir / STATE_FILENAME)
         self.clock = clock
         self._stop = threading.Event()
@@ -2985,6 +2992,20 @@ class AutoSwitchEngine:
         return datetime.fromtimestamp(earliest, tz=timezone.utc)
 
     def _emit(self, event: AutoSwitchEvent) -> None:
+        if self._event_log is not None and not self.dry_run:
+            try:
+                self._event_log.append(event.to_json())
+                self._event_log_error_reported = False
+            except Exception as exc:
+                # The event sink never controls rotation. Report once per
+                # failure episode, without recursively writing another event
+                # to the same failing sink. A later successful append clears
+                # the warning and retries continue on every event.
+                if not self._event_log_error_reported:
+                    self._event_log_error_reported = True
+                    message = f"Could not append auto-switch event log: {exc}"
+                    _logger.warning(message)
+                    self.on_event(ErrorEvent(message=message, transient=True))
         self.on_event(event)
 
     # -- loop -------------------------------------------------------------------

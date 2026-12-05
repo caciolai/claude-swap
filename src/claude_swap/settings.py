@@ -87,6 +87,10 @@ class AutoSwitchSettings:
     # Shared boundaries. None keeps the corresponding legacy reserve point.
     five_hour_ladder: tuple[float, ...] | None = None
     weekly_ladder: tuple[float, ...] | None = None
+    # Optional durable event history. Retention includes the current file.
+    event_log_path: str | None = None
+    event_log_max_bytes: int = 5 * 1024 * 1024
+    event_log_backups: int = 7
 
     @property
     def ladder_enabled(self) -> bool:
@@ -266,6 +270,18 @@ SETTING_SPECS: dict[str, SettingSpec] = {
             help="Shared weekly rung boundaries, comma-separated (e.g. 20,40,60,80); priority rotation only",
         ),
         SettingSpec(
+            "autoswitch", "eventLogPath", "event_log_path", "path",
+            help="Absolute path (or ~/path) for rotating JSONL auto-switch events; unset disables it",
+        ),
+        SettingSpec(
+            "autoswitch", "eventLogMaxBytes", "event_log_max_bytes", "int", 1024, 100 * 1024 * 1024,
+            help="Rotate the JSONL event file before exceeding this size in bytes",
+        ),
+        SettingSpec(
+            "autoswitch", "eventLogBackups", "event_log_backups", "int", 1, 30,
+            help="Number of rotated event files to retain, in addition to the current file",
+        ),
+        SettingSpec(
             "autoswitch", "includeApiKeyAccounts", "include_api_key_accounts", "bool",
             help="Allow rotating onto managed API-key accounts (bill per token)",
         ),
@@ -421,6 +437,17 @@ def parse_ladder(value: object) -> tuple[float, ...]:
     return tuple(result)
 
 
+def parse_log_path(value: object) -> str:
+    """Keep the user's absolute spelling; expand ~ only when writing."""
+    if isinstance(value, str) and value.strip() and "\0" not in value:
+        try:
+            if Path(value.strip()).expanduser().is_absolute():
+                return value.strip()
+        except (RuntimeError, ValueError):
+            pass
+    raise ValueError("requires an absolute file path (or ~/path)")
+
+
 def _clamped(settings: AutoSwitchSettings) -> AutoSwitchSettings:
     """Clamp values into the SETTING_SPECS ranges; bad types → the default."""
 
@@ -446,6 +473,12 @@ def _clamped(settings: AutoSwitchSettings) -> AutoSwitchSettings:
         if spec.kind in ("float", "int"):
             clamped = num(value, spec.default, spec.lo, spec.hi)
             kwargs[spec.field] = int(clamped) if spec.kind == "int" else clamped
+        elif spec.kind == "path":
+            try:
+                kwargs[spec.field] = None if value is None else parse_log_path(value)
+            except ValueError:
+                _logger.warning("settings.json: %s has an invalid path; using default", spec.dotted)
+                kwargs[spec.field] = spec.default
         elif spec.kind == "ladder":
             try:
                 kwargs[spec.field] = None if value is None else parse_ladder(value)
@@ -718,6 +751,11 @@ def parse_setting_value(spec: SettingSpec, raw_value: str):
     ConfigError so the user learns about the problem when setting the value,
     not by silently degraded behavior at `cswap auto` time.
     """
+    if spec.kind == "path":
+        try:
+            return parse_log_path(raw_value)
+        except ValueError as exc:
+            raise ConfigError(f"{spec.dotted}: {exc}") from None
     if spec.kind == "ladder":
         try:
             return parse_ladder(raw_value)

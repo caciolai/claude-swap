@@ -376,6 +376,7 @@ cswap config set autoswitch.weeklyReserveThreshold 80  # priority rotation: park
 cswap config set autoswitch.fiveHourReserveThreshold 50  # also park 5h quota for fallback
 cswap config set autoswitch.fiveHourLadder 20,40,60,80  # priority rotation: balance consumption in shared rungs
 cswap config set autoswitch.weeklyLadder 20,40,60,80    # independent weekly ladder (see docs/auto-switch.md)
+cswap config set autoswitch.eventLogPath /absolute/path/events.jsonl # rotating history with full switch reasons
 cswap config set autoswitch.model Fable   # per-model switching (see "auto"); Fable,Opus for several
 cswap config set run.shareHistory false   # each account keeps its own chat history (see "run")
 cswap config set updates.check false      # no daily PyPI lookup for the "newer version" hint
