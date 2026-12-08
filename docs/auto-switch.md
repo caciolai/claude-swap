@@ -66,7 +66,7 @@ or selected per-model weekly window. An account with no 5-hour window has no
 5-hour restriction and ranks as rung 0 for that window.
 
 First exclude disabled, quarantined, unreadable and at/above-cutoff accounts.
-Rank the remainder by lowest 5-hour rung, lowest weekly rung, highest account
+Rank the remainder by lowest weekly rung, lowest 5-hour rung, highest account
 priority, then earliest weekly reset. Exact ties keep the active account. The
 legacy `reservePriorityFloor` pool separation does not apply with explicit
 ladders: consumption position precedes account preference across the fleet.
@@ -79,10 +79,10 @@ weekly rung. Work accounts can continue to their own 95% cutoffs. The engine
 refreshes usage and ranks again before committing a switch.
 
 Ordinary rung transitions and priority returns respect the configured cooldown
-(five minutes by default). For example, discover at 20% yields to prefrontal
-below 20%; when prefrontal also reaches 20%, higher-priority discover can reclaim
-work after cooldown. Reaching an eligibility cutoff bypasses this proactive
-cooldown if a replacement is available. If fresh readings show the active
+(five minutes by default). Within the same weekly rung, discover at 20% 5-hour
+usage yields to prefrontal below 20%; when prefrontal also reaches 20%,
+higher-priority discover can reclaim work after cooldown. Reaching an eligibility
+cutoff bypasses this proactive cooldown if a replacement is available. If fresh readings show the active
 account recovered, the ordinary cooldown applies again. A concurrent switch
 cannot be overwritten by an escape based on the previous account's cutoff.
 Cutoffs govern automatic selection, not outgoing requests: in-flight work can
@@ -92,8 +92,9 @@ The monitor logs each account's rungs and next boundary, flags ineligibility
 and stale readings, and explains each switch (lower 5h rung, lower weekly rung,
 priority return, earlier reset, or cutoff escape). JSON also carries progress
 within a rung and the per-account cutoffs; the latest switch decision is saved
-with the auto-switch state. This balances consumption in bands; 5-hour rungs
-take precedence over weekly rungs, so it does not guarantee lasting to a weekly
+with the auto-switch state. Weekly rungs take precedence over 5-hour rungs, so
+a 5-hour reset cannot pull traffic onto an account in a higher weekly band.
+This balances consumption in bands and does not guarantee lasting to a weekly
 reset. Other auto-switch strategies ignore ladder settings.
 
 Restart a long-running `cswap auto` after changing global ladder settings.

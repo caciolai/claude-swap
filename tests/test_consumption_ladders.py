@@ -121,13 +121,42 @@ def test_weekly_rung_wins_after_equal_five_hour_rungs(temp_home):
     assert last_switch(h).decision["reason"] == "lower-weekly-rung"
 
 
-def test_five_hour_rung_is_compared_before_weekly_rung(temp_home):
+def test_weekly_rung_is_compared_before_five_hour_rung(temp_home):
     h = ladder_fleet(temp_home)
     values = readings(h, pcts=(19, 21, 41, 0), weekly=(79, 0, 0, 0))
-    assert h.tick_with_usage(values) is TickOutcome.NO_ACTION
-    values["1"]["five_hour"]["pct"] = 20
     assert h.tick_with_usage(values) is TickOutcome.SWITCHED
     assert h.active_number() == 2
+    assert last_switch(h).decision["reason"] == "lower-weekly-rung"
+    assert "lower weekly rung 3 -> 0" in last_switch(h).decision["detail"]
+    values["1"]["five_hour"]["pct"] = 20
+    assert h.tick_with_usage(values) is TickOutcome.NO_ACTION
+    assert h.active_number() == 2
+
+
+def test_five_hour_reset_cannot_reclaim_traffic_from_lower_weekly_band(temp_home):
+    h = ladder_fleet(temp_home)
+    # Prefrontal, Disco and personal at the observed reset; both work accounts
+    # outrank personal, while Prefrontal has the higher work priority.
+    h.switcher.set_account_priority("1", 101)
+    h.switcher.set_account_priority("2", 100)
+    values = readings(h, pcts=(25, 0, 20, 0), weekly=(9, 76, 6, 0))
+    assert h.tick_with_usage(values) is TickOutcome.NO_ACTION
+    assert h.active_number() == 1
+    h.switcher.switch_to("2", json_output=True)
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 1
+    assert last_switch(h).decision["reason"] == "lower-weekly-rung"
+
+
+@pytest.mark.parametrize("window,cutoff", [("five_hour", 95), ("seven_day", 95)])
+def test_lower_weekly_band_cannot_bypass_work_cutoffs(temp_home, window, cutoff):
+    h = ladder_fleet(temp_home)
+    h.switcher.set_account_disabled("3", True)
+    values = readings(h, pcts=(25, 0, 0, 0), weekly=(9, 76, 0, 0))
+    values["1"][window]["pct"] = cutoff
+    assert h.tick_with_usage(values) is TickOutcome.SWITCHED
+    assert h.active_number() == 2
+    assert last_switch(h).decision["reason"] == "eligibility-cutoff"
 
 
 @pytest.mark.parametrize("window,cutoff", [("five_hour", 50), ("seven_day", 80)])

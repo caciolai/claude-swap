@@ -694,8 +694,8 @@ def _consumption_status(
 
 
 def _consumption_key(status: dict) -> tuple[int, int]:
-    return (status.get("fiveHour", {}).get("rung", 0),
-            status.get("weekly", {}).get("rung", 0))
+    return (status.get("weekly", {}).get("rung", 0),
+            status.get("fiveHour", {}).get("rung", 0))
 
 
 def _every_candidate_above_threshold(
@@ -2264,8 +2264,8 @@ class AutoSwitchEngine:
         a normal account's work, and an active reserve holds when its peers
         offer no better capacity class. No extra state is needed on restart.
 
-        Explicit shared ladders replace those filters: compare the 5h rung,
-        weekly rung, priority, then reset time across all eligible accounts.
+        Explicit shared ladders replace those filters: compare the weekly rung,
+        5h rung, priority, then reset time across all eligible accounts.
         A ladder rung is comparable across the fleet, so the legacy preferred
         pool floor does not apply. Both forms use fresh pre-switch ranking.
         """
@@ -2863,9 +2863,9 @@ class AutoSwitchEngine:
         elif trigger == "failover":
             reason, detail = "failover", "active usage unavailable; using an eligible account"
         elif after[0] < before[0]:
-            reason, detail = "lower-five-hour-rung", f"lower 5h rung {before[0]} -> {after[0]}"
+            reason, detail = "lower-weekly-rung", f"lower weekly rung {before[0]} -> {after[0]}"
         elif after[1] < before[1]:
-            reason, detail = "lower-weekly-rung", f"lower weekly rung {before[1]} -> {after[1]}"
+            reason, detail = "lower-five-hour-rung", f"lower 5h rung {before[1]} -> {after[1]}"
         elif right["priority"] > left["priority"]:
             reason, detail = "account-priority", f"same rungs {after}; higher account priority"
         else:
