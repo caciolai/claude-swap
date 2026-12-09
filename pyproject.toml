@@ -29,7 +29,7 @@ classifiers = [
 [project.optional-dependencies]
 menubar = ["rumps>=0.4.0"]
 # Pin the companion release used to validate this personal integration.
-pin = ["cswap-pin==0.1.338"]
+pin = ["cswap-pin==0.1.421"]
 
 [project.urls]
 Homepage = "https://github.com/realiti4/claude-swap"
