@@ -247,6 +247,12 @@ def test_poll_explains_positions_progress_cutoffs_and_eligibility(temp_home):
     assert fields["consumption"]["3"]["fiveHour"]["nextBoundary"] == 50
     assert fields["consumption"]["3"]["eligibilityReason"] == "cutoff"
     assert "5h rung 0 -> 20%" in event.human()
+    assert "5h 10%" in event.human()
+    assert "7d 0%" in event.human()
+    assert "(cutoff 95%)" in event.human()
+    assert "5h rung 2 -> 50% (cutoff 50%)" in event.human()
+    assert "(ladder policy)" in event.human()
+    assert "switch at" not in event.human()
 
 
 def test_dry_run_and_restart_do_not_need_a_global_tier_counter(temp_home):

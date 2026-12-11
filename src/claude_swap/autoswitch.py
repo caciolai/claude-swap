@@ -319,10 +319,14 @@ class PollEvent(AutoSwitchEvent):
     def _rungs(self, num: str) -> str:
         status = self.consumption.get(num, {})
         parts = []
-        for key, label in (("fiveHour", "5h"), ("weekly", "7d")):
+        for key, label in (("weekly", "7d"), ("fiveHour", "5h")):
             if key in status:
                 window = status[key]
-                parts.append(f"{label} rung {window['rung']} -> {pct_label(window['nextBoundary'])}%")
+                parts.append(
+                    f"{window.get('label', label)} rung {window['rung']} -> "
+                    f"{pct_label(window['nextBoundary'])}% "
+                    f"(cutoff {pct_label(window['cutoff'])}%)"
+                )
         if not parts:
             return ""
         flags = "" if status.get("eligible") else "; ineligible"
@@ -360,14 +364,17 @@ class PollEvent(AutoSwitchEvent):
             if n != str(num)
         )
         tail = f" | others: {others}" if others else ""
+        if self.ladders:
+            return (
+                f"Account-{num} ({self.active.get('email')}): "
+                f"{self._describe(str(num))} (ladder policy){tail}"
+            )
         reserve = (
             f"; weekly reserve at {pct_label(self.weekly_reserve_threshold)}%"
             if self.weekly_reserve_threshold is not None else ""
         )
         if self.five_hour_reserve_threshold is not None:
             reserve += f"; 5h reserve at {pct_label(self.five_hour_reserve_threshold)}%"
-        if self.ladders:
-            reserve = ""
         return (
             f"Account-{num} ({self.active.get('email')}): {used} "
             f"(switch at {pct_label(line)}%{reserve}){self._rungs(str(num))}{tail}"
@@ -1635,7 +1642,7 @@ class AutoSwitchEngine:
                     detail=(
                         "active account is preferred within the available normal/reserve pool"
                         if settings.reserve_enabled and not settings.ladder_enabled
-                        else "active account has the best consumption rungs, priority and reset time"
+                        else "no eligible account ranks ahead: lowest 7d rung, lowest 5h rung, highest priority, earliest weekly reset"
                         if settings.ladder_enabled
                         else "no usable account has higher priority or an earlier weekly reset in this tier"
                     ),

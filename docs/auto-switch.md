@@ -88,7 +88,8 @@ cannot be overwritten by an escape based on the previous account's cutoff.
 Cutoffs govern automatic selection, not outgoing requests: in-flight work can
 overshoot, and an active login remains when no replacement qualifies.
 
-The monitor logs each account's rungs and next boundary, flags ineligibility
+The monitor logs both usage windows, each account's rungs, next boundary and
+eligibility cutoffs (not a promised switch percentage), flags ineligibility
 and stale readings, and explains each switch (lower 5h rung, lower weekly rung,
 priority return, earlier reset, or cutoff escape). JSON also carries progress
 within a rung and the per-account cutoffs; the latest switch decision is saved
